@@ -1676,7 +1676,9 @@ async function copyFoodEntries(
           unit: entry.unit,
           entry_date: targetDate,
           entry_time: copyTime ?? entry.entry_time ?? null,
-          variant_id: entry.variant_id,
+          // Library deletion can clear food_id but leave the old variant id.
+          // A standalone nutrition snapshot must have neither reference.
+          variant_id: entry.food_id ? entry.variant_id : null,
           meal_plan_template_id: null,
           food_name: entry.food_name,
           brand_name: entry.brand_name,
@@ -1705,6 +1707,8 @@ async function copyFoodEntries(
           added_sugars: entry.added_sugars,
           glycemic_index: entry.glycemic_index,
           custom_nutrients: sanitizeCustomNutrients(entry.custom_nutrients),
+          allergens: entry.allergens ?? null,
+          traces: entry.traces ?? null,
           // The note travels with the entry it describes.
           notes: entry.notes ?? null,
           // Copying a day keeps the cooked weight with its quantity (#3534).
