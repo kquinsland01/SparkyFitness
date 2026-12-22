@@ -1,6 +1,6 @@
 # AGENTS.md
 
-*Last updated: 2026-12-20*
+*Last updated: 2026-12-21*
 
 This is the repo-root monorepo guide for SparkyFitness. Use it to choose the right package, understand shared repo-level rules, and find the next guide to read.
 
@@ -71,6 +71,10 @@ Cheap ways to learn things:
 - Database security & permissions: `docs/src/developer/database-security-tiers.md` (security tier, permission type, and RLS rules for every table).
 - API request/response contract: `shared/src/schemas/api/<Name>.api.zod.ts`.
 - Definition of done: CI (`.github/workflows/ci-tests.yml`) runs `pnpm run validate` (which includes Knip unused export & dead code checks in frontend and mobile) plus the package's CI test script for each changed package. Run those locally before declaring work complete.
+
+## Same-diary meal copies
+
+`POST /api/v2/meal-copies` saves a selection and its retry receipt together. See `shared/src/schemas/api/MealCopy.api.zod.ts` and `SparkyFitnessServer/services/mealCopyService.ts`. Keep the original food-entry routes and internal callers on their existing matching rules.
 
 ## Recipe Book
 
