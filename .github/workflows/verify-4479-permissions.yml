@@ -19,6 +19,7 @@ jobs:
     timeout-minutes: 3
     permissions:
       issues: write
+      pull-requests: write
     steps:
       - name: Verify the four operations on this draft using only GITHUB_TOKEN
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
