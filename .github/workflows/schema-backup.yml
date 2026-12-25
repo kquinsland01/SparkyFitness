@@ -50,25 +50,6 @@ jobs:
     permissions:
       contents: read
 
-    services:
-      postgres:
-        # Keep in lockstep with the migration-check jobs in ci-tests.yml.
-        # pg_dump runs inside this container, so bumping the tag also bumps
-        # the pg_dump version recorded in the dump header.
-        image: postgres:18.3-alpine@sha256:54451ecb8ab38c24c3ec123f2fd501303a3a1856a5c66e98cecf2460d5e1e9d7
-        # Same disposable runner-local database as the migration tests.
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: sparky_test
-        ports:
-          - "127.0.0.1:5432:5432"
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-
     steps:
       # This job only reads; the PR job opens and merges the PR.
       - name: Checkout code
@@ -91,28 +72,40 @@ jobs:
         working-directory: SparkyFitnessServer
         run: pnpm install --frozen-lockfile
 
-      - name: Apply all migrations to an empty database
-        working-directory: SparkyFitnessServer
-        run: pnpm run test:migrations
+      # Start the database here so each run can generate its own credentials.
+      # Keep the pg_dump image in lockstep with the migration jobs in ci-tests.yml.
+      - name: Apply all migrations and dump the schema
         env:
+          POSTGRES_IMAGE: docker.io/library/postgres:18.3-alpine@sha256:54451ecb8ab38c24c3ec123f2fd501303a3a1856a5c66e98cecf2460d5e1e9d7
           SPARKY_FITNESS_DB_HOST: 127.0.0.1
           SPARKY_FITNESS_DB_PORT: "5432"
           SPARKY_FITNESS_DB_NAME: sparky_test
           SPARKY_FITNESS_DB_USER: postgres
-          SPARKY_FITNESS_DB_PASSWORD: postgres
           SPARKY_FITNESS_APP_DB_USER: sparky_app
-          SPARKY_FITNESS_APP_DB_PASSWORD: sparky_app_pw
-
-      # Same flags as db_backup.sh. Running pg_dump inside the service
-      # container guarantees its version matches the server's.
-      # pg_dump 18 emits \restrict/\unrestrict lines with a token that is
-      # random on every run; pin it so an unchanged schema produces an
-      # unchanged file.
-      - name: Dump schema
-        env:
-          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: |
-          docker exec "$POSTGRES_CONTAINER" \
+          set -euo pipefail
+          SPARKY_FITNESS_DB_PASSWORD=$(openssl rand -hex 24)
+          SPARKY_FITNESS_APP_DB_PASSWORD=$(openssl rand -hex 24)
+          echo "::add-mask::$SPARKY_FITNESS_DB_PASSWORD"
+          echo "::add-mask::$SPARKY_FITNESS_APP_DB_PASSWORD"
+          export SPARKY_FITNESS_DB_PASSWORD SPARKY_FITNESS_APP_DB_PASSWORD
+
+          db=$(POSTGRES_PASSWORD="$SPARKY_FITNESS_DB_PASSWORD" docker run --detach --rm \
+            --env POSTGRES_PASSWORD --env POSTGRES_DB="$SPARKY_FITNESS_DB_NAME" \
+            --publish 127.0.0.1:5432:5432 "$POSTGRES_IMAGE")
+          trap 'docker stop "$db" >/dev/null' EXIT
+          # The temporary server during init accepts Unix sockets only.
+          for attempt in {1..30}; do
+            if docker exec "$db" pg_isready -h 127.0.0.1 -U postgres -d sparky_test; then
+              break
+            fi
+            if (( attempt == 30 )); then exit 1; fi
+            sleep 2
+          done
+          pnpm --dir SparkyFitnessServer run test:migrations
+
+          # Normalize the random pg_dump 18 restriction key for reproducible dumps.
+          docker exec "$db" \
             pg_dump -U postgres -d sparky_test --schema-only --no-owner \
             | sed -e 's/^\\restrict .*/\\restrict SparkyFitnessSchemaBackup/' \
                   -e 's/^\\unrestrict .*/\\unrestrict SparkyFitnessSchemaBackup/' \
