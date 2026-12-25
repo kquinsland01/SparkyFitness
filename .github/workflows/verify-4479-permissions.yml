@@ -1,0 +1,48 @@
+name: Verify PR conversation permissions
+on:
+  pull_request:
+    types: [opened, synchronize]
+    branches: [main]
+    paths: ['.github/workflows/verify-4479-permissions.yml']
+
+permissions: {}
+
+jobs:
+  verify:
+    if: >-
+      github.repository == 'kquinsland01/SparkyFitness' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'test/4479-comment-permissions' &&
+      github.actor == github.repository_owner &&
+      github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      issues: write
+    steps:
+      - name: Verify the four operations on this draft using only GITHUB_TOKEN
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        with:
+          github-token: ${{ github.token }}
+          script: |
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+            const issues = await github.paginate(github.rest.issues.listForRepo, {
+              owner, repo, creator: owner, state: 'all', per_page: 10
+            });
+            if (!issues.some(i => i.number === issue_number && i.pull_request)) {
+              throw new Error('PR missing from listForRepo');
+            }
+            core.info('issues.listForRepo found the draft PR');
+            const { data: comment } = await github.rest.issues.createComment({
+              owner, repo, issue_number, body: 'Temporary permission check for PR conversation comments.'
+            });
+            core.info('issues.createComment succeeded');
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number });
+            if (!comments.some(c => c.id === comment.id)) throw new Error('Comment missing');
+            core.info('issues.listComments returned the comment');
+            const { data: reaction } = await github.rest.reactions.createForIssueComment({
+              owner, repo, comment_id: comment.id, content: '+1'
+            });
+            if (reaction.content !== '+1') throw new Error('Missing reaction');
+            core.info('reactions.createForIssueComment succeeded');
