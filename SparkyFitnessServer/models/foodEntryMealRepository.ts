@@ -1,3 +1,4 @@
+import type { DatabaseClient, TransactionClient } from '../db/clientScope.js';
 import type { PoolClient } from 'pg';
 import { getClient } from '../db/poolManager.js';
 import { holdImageSnapshotSource } from './diaryImageSnapshotLock.js';
@@ -54,7 +55,7 @@ type FoodEntryMealUpdate = Partial<FoodEntryMealInput>;
  * whether to create anything, and so the resolution rule lives in one place.
  */
 async function resolveMealTypeIdWithClient(
-  client: PoolClient,
+  client: DatabaseClient,
   mealTypeId: string | null | undefined,
   mealTypeName: string | null | undefined
 ): Promise<string | null | undefined> {
@@ -91,7 +92,7 @@ async function resolveMealTypeIdWithClient(
  * owns BEGIN/COMMIT/ROLLBACK and the client's lifetime.
  */
 async function createFoodEntryMealWithClient(
-  client: PoolClient,
+  client: TransactionClient,
   foodEntryMealData: FoodEntryMealInput,
   createdByUserId: string
 ) {
@@ -111,7 +112,7 @@ async function createFoodEntryMealWithClient(
 // The batch has already checked every destination ID against this diary's
 // meal types on this transaction. Avoid looking up the same ID per group per day.
 async function insertResolvedMealWithClient(
-  client: PoolClient,
+  client: TransactionClient,
   foodEntryMealData: FoodEntryMealInput & {
     meal_type_id: string | null | undefined;
   },
@@ -125,6 +126,9 @@ async function insertResolvedMealWithClient(
   // a picture the server is saving for the template either lands before the
   // read below or moves this row once it commits (diaryImageSnapshotLock.ts).
   if (foodEntryMealData.meal_template_id) {
+    if (client.getTransactionStatus() !== 'T') {
+      throw new Error('Meal image snapshots require an active transaction');
+    }
     await holdImageSnapshotSource(
       client,
       'meal',
