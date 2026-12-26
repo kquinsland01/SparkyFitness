@@ -11,6 +11,7 @@ import {
   type ServerConfig,
 } from '../../src/services/storage';
 import {
+  deleteDiaryEntries,
   deleteFoodEntry,
   moveDiaryEntries,
 } from '../../src/services/api/foodEntriesApi';
@@ -21,6 +22,7 @@ jest.mock('../../src/services/storage', () => ({
   getActiveServerConfig: jest.fn().mockResolvedValue({ id: 'other-server' }),
 }));
 jest.mock('../../src/services/api/foodEntriesApi', () => ({
+  deleteDiaryEntries: jest.fn(),
   deleteFoodEntry: jest.fn(),
   moveDiaryEntries: jest.fn(),
 }));
@@ -169,26 +171,52 @@ it('does not write when the picker, delete confirmation, or selection is cancell
 
   expect(result.current.isSelecting).toBe(false);
   expect(moveDiaryEntries).not.toHaveBeenCalled();
+  expect(deleteDiaryEntries).not.toHaveBeenCalled();
   expect(deleteFoodEntry).not.toHaveBeenCalled();
   expect(deleteFoodEntryMeal).not.toHaveBeenCalled();
 });
 
-it('keeps failed deletions selected without retrying entries already removed', async () => {
+it('submits one mixed selection, keeps it on failure and clears it on success', async () => {
   const { result } = renderSelection();
   const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
-  jest.mocked(deleteFoodEntry).mockRejectedValueOnce(new Error('Unavailable'));
+  jest
+    .mocked(deleteDiaryEntries)
+    .mockRejectedValueOnce(new Error('Unavailable'));
 
   act(() => result.current.rowSelection(oats)?.onToggle?.());
   act(() => result.current.rowSelection(ingredient1)?.onToggle?.());
-  expect(result.current.selectedCount).toBe(3);
+  expect(result.current.selectedCount).toBe(2);
   expect(result.current.rowSelection(ingredient2)?.selected).toBe(true);
 
   act(() => result.current.confirmDelete());
   act(() => alert.mock.calls[0][2]?.[1].onPress?.());
-
-  await waitFor(() => expect(result.current.selectedCount).toBe(1));
+  await waitFor(() => expect(result.current.isPending).toBe(false));
+  expect(deleteDiaryEntries).toHaveBeenCalledTimes(1);
+  expect(deleteDiaryEntries).toHaveBeenCalledWith(
+    { sourceDate: date, foodEntryIds: ['Oats'], loggedMealIds: ['group'] },
+    displayedServer
+  );
+  expect(result.current.selectedCount).toBe(2);
   expect(result.current.rowSelection(oats)?.selected).toBe(true);
-  expect(result.current.rowSelection(ingredient1)?.selected).toBe(false);
-  expect(deleteFoodEntry).toHaveBeenCalledTimes(1);
-  expect(deleteFoodEntryMeal).toHaveBeenCalledTimes(1);
+  expect(result.current.rowSelection(ingredient1)?.selected).toBe(true);
+
+  act(() => result.current.confirmDelete());
+  act(() => alert.mock.calls[1][2]?.[1].onPress?.());
+  await waitFor(() => expect(result.current.isSelecting).toBe(false));
+  expect(deleteDiaryEntries).toHaveBeenCalledTimes(2);
+  expect(deleteFoodEntry).not.toHaveBeenCalled();
+  expect(deleteFoodEntryMeal).not.toHaveBeenCalled();
+});
+
+it('ignores a delete confirmation from the previous account', async () => {
+  const { result } = renderSelection();
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  act(() => result.current.rowSelection(oats)?.onToggle?.());
+  act(() => result.current.confirmDelete());
+  await act(async () => {
+    await beginAccountChange(async () => true);
+    notifyAccountChanged();
+  });
+  act(() => alert.mock.calls[0][2]?.[1].onPress?.());
+  expect(deleteDiaryEntries).not.toHaveBeenCalled();
 });
