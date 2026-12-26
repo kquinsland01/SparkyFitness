@@ -10,6 +10,7 @@ import preferenceRepository from '../models/preferenceRepository.js';
 import workoutPresetRepository from '../models/workoutPresetRepository.js';
 import { v4 as uuidv4 } from 'uuid';
 import { log } from '../config/logging.js';
+import type { LibraryDeleteMode } from '../utils/libraryDeleteMode.js';
 import { isUniqueViolationOn } from '../utils/uniqueViolation.js';
 import { noteExerciseAdopted } from '../utils/exerciseImportOwnership.js';
 import wgerService from '../integrations/wger/wgerService.js';
@@ -1032,19 +1033,10 @@ async function updateExercise(
  *
  * In every mode another user's diary is left alone.
  */
-type ExerciseDeleteMode = 'hide' | 'delete' | 'delete_with_history';
-const EXERCISE_DELETE_MODES: ExerciseDeleteMode[] = [
-  'hide',
-  'delete',
-  'delete_with_history',
-];
-function isExerciseDeleteMode(value: unknown): value is ExerciseDeleteMode {
-  return EXERCISE_DELETE_MODES.includes(value as ExerciseDeleteMode);
-}
 async function deleteExercise(
   authenticatedUserId: string,
   exerciseId: string,
-  mode: ExerciseDeleteMode = 'delete',
+  mode: LibraryDeleteMode = 'delete',
   currentClientDate?: string
 ) {
   log(
@@ -3186,8 +3178,7 @@ export { updateExerciseEntry };
 export { deleteExerciseEntry };
 export { updateExercise };
 export { deleteExercise };
-export { isExerciseDeleteMode };
-export type { ExerciseDeleteMode };
+export type { LibraryDeleteMode as ExerciseDeleteMode };
 export { addFreeExerciseDBExerciseToUserExercises };
 export { getSuggestedExercises };
 export { searchExternalExercises };
@@ -3226,7 +3217,6 @@ export default {
   deleteExerciseEntry,
   updateExercise,
   deleteExercise,
-  isExerciseDeleteMode,
   addFreeExerciseDBExerciseToUserExercises,
   getSuggestedExercises,
   searchExternalExercises,
