@@ -1138,48 +1138,6 @@ async function deleteExercise(
     throw error;
   }
 }
-async function getExerciseEntriesByDate(
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  authenticatedUserId: any,
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  targetUserId: any,
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  selectedDate: any
-) {
-  try {
-    if (!targetUserId) {
-      log(
-        'error',
-        'getExerciseEntriesByDate: targetUserId is undefined. Returning empty array.'
-      );
-      return [];
-    }
-    // Use the exerciseEntryDb directly to avoid circular dependency where exerciseRepository
-    // may not have fully exported its properties yet at runtime.
-    const entries = await exerciseEntryDb.getExerciseEntriesByDate(
-      targetUserId,
-      selectedDate
-    );
-    if (!entries || entries.length === 0) {
-      return [];
-    }
-    // exerciseEntryDb.getExerciseEntriesByDate already attaches `activity_details` per
-    // entry/preset via a single batched query, with raw provider sync dumps
-    // (full_activity_data/full_workout_data) stripped of their payload. Previously this
-    // function re-fetched activity details per entry (N+1 queries) and, worse, used
-    // getActivityDetailsByEntryOrPresetId — which does NOT strip the raw dump — so it
-    // silently re-inflated every diary response with the full Garmin JSON blob this
-    // fix removes. Do not re-fetch here.
-    return entries;
-  } catch (error) {
-    log(
-      'error',
-      `Error fetching exercise entries for user ${targetUserId} on ${selectedDate} by ${authenticatedUserId}:`,
-      error
-    );
-    throw error;
-  }
-}
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 async function getOrCreateActiveCaloriesExercise(userId: any) {
   try {
@@ -3230,7 +3188,6 @@ export { updateExercise };
 export { deleteExercise };
 export { isExerciseDeleteMode };
 export type { ExerciseDeleteMode };
-export { getExerciseEntriesByDate };
 export { addFreeExerciseDBExerciseToUserExercises };
 export { getSuggestedExercises };
 export { searchExternalExercises };
@@ -3270,7 +3227,6 @@ export default {
   updateExercise,
   deleteExercise,
   isExerciseDeleteMode,
-  getExerciseEntriesByDate,
   addFreeExerciseDBExerciseToUserExercises,
   getSuggestedExercises,
   searchExternalExercises,
