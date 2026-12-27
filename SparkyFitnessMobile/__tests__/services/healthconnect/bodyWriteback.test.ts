@@ -220,6 +220,29 @@ describe('writeBodyMetricForDate', () => {
     expect(mockInsert).not.toHaveBeenCalled();
   });
 
+  it('rechecks a skipped value and writes it once if the other app removes its record', async () => {
+    const sync = (version: number) =>
+      writeBodyMetricForDate(
+        'weight',
+        DATE,
+        row({ weight: 80 }),
+        version,
+        true,
+        AFTER
+      );
+    mockRead.mockResolvedValue({ records: [{ weight: { inKilograms: 80 } }] });
+    await sync(1);
+    await sync(2);
+    expect(mockInsert).not.toHaveBeenCalled();
+
+    mockRead.mockResolvedValue({ records: [] });
+    await sync(3);
+    await sync(4);
+    expect(mockInsert).toHaveBeenCalledTimes(1);
+    expect(mockDelete).not.toHaveBeenCalled();
+    expect(mockRead).toHaveBeenCalledTimes(3);
+  });
+
   it('does not count its own records as another app', async () => {
     mockRead.mockResolvedValue({
       records: [

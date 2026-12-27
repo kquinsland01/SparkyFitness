@@ -210,7 +210,12 @@ export const writeBodyMetricForDate = async (
   }
 
   const signature = bodyWriteSignature(value, time);
+  const previous =
+    (await loadHealthPreference<string[]>(idsKey(metric, date))) ?? [];
+  // A matching signature with no owned IDs can mean another app supplied
+  // the value last time. Recheck while we can read it, since it may be gone.
   if (
+    (value === null || previous.length > 0 || !canReadOthers) &&
     signature === (await loadHealthPreference<string>(sigKey(metric, date)))
   ) {
     addLog(`${label}: unchanged — skipped`, 'DEBUG');
@@ -233,8 +238,6 @@ export const writeBodyMetricForDate = async (
     }
   }
 
-  const previous =
-    (await loadHealthPreference<string[]>(idsKey(metric, date))) ?? [];
   if (previous.length > 0) {
     await deleteRecordsByUuids(RECORD_TYPE[metric], [], previous);
     await saveHealthPreference(idsKey(metric, date), []);
