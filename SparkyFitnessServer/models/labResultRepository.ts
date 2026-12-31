@@ -600,15 +600,15 @@ export async function updateLabResult(
     await reviseParents(client, userId, actor, 'id', resultId);
     // Existing clients can send unchanged metadata with value-only edits.
     // A group header must be changed on the whole report.
-    const linked = await client.query(
-      `SELECT r.*,r.entry_date::text, p.collected_time,p.created_at AS report_created_at
-       FROM lab_reports p JOIN lab_results r ON r.report_id = p.id AND r.user_id = p.user_id
-       WHERE r.id = $1 AND r.user_id = $2`,
+    const existing = await client.query(
+      `SELECT r.*,p.collected_time,p.created_at AS report_created_at,r.entry_date::text ${resultFrom}
+       WHERE r.id = $1 AND r.user_id = $2 FOR UPDATE OF r`,
       [resultId, userId]
     );
-    const row = linked.rows[0];
+    if (!existing.rows[0]) return null;
+    const row = mapRowToResult(existing.rows[0]);
     if (
-      row &&
+      row.report_id &&
       ((data.entry_date !== undefined && data.entry_date !== row.entry_date) ||
         (data.lab_name !== undefined &&
           (data.lab_name || null) !== (row.lab_name || null)))
@@ -634,19 +634,17 @@ export async function updateLabResult(
         : data.custom_marker_id !== undefined
           ? { marker_key: null, custom_marker_id: data.custom_marker_id }
           : {};
-    const bounds = row
-      ? updatedReferenceBounds(mapRowToResult(row), data)
-      : { low: data.ref_range_low, high: data.ref_range_high };
+    const bounds = updatedReferenceBounds(row, data);
     const { assignments, values } = buildUpdate(
       {
         ...marker,
-        entry_date: row ? undefined : data.entry_date,
+        entry_date: row.report_id ? undefined : data.entry_date,
         value_numeric: data.value_numeric,
         value_text: data.value_text,
         unit: data.unit,
         ref_range_low: bounds.low,
         ref_range_high: bounds.high,
-        lab_name: row ? undefined : data.lab_name,
+        lab_name: row.report_id ? undefined : data.lab_name,
         notes: data.notes,
         fasting: data.fasting,
       },
@@ -667,8 +665,8 @@ export async function updateLabResult(
     return result.rows[0]
       ? mapRowToResult({
           ...result.rows[0],
-          collected_time: row?.collected_time,
-          report_created_at: row?.report_created_at,
+          collected_time: row.collected_time,
+          report_created_at: row.report_created_at,
         })
       : null;
   });

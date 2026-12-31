@@ -116,6 +116,35 @@ describe.runIf(hasTestDatabase())('lab report history', () => {
     }
   });
 
+  it('applies unit changes to standalone results without locking their collection fields', async () => {
+    const user = await owner();
+    const saved = await createLabResult(user, {
+      entry_date: '2026-06-12',
+      lab_name: 'Old lab',
+      source: 'manual',
+      marker_key: 'sodium',
+      unit: 'mEq/L',
+      value_numeric: 140,
+      ref_range_low: 136,
+      ref_range_high: 144,
+    });
+    expect(
+      await updateLabResult(user, saved!.id, {
+        marker_key: 'magnesium',
+        unit: 'mmol/L',
+        value_numeric: 1,
+        lab_name: 'New lab',
+        entry_date: '2026-06-11',
+      })
+    ).toMatchObject({
+      report_id: null,
+      lab_name: 'New lab',
+      entry_date: '2026-06-11',
+      ref_range_low: null,
+      ref_range_high: null,
+    });
+  });
+
   it('requires unit equivalence for both markers when moving an entry', async () => {
     const user = await owner();
     const row = {
