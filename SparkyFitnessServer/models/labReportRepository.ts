@@ -10,6 +10,7 @@ import {
 } from '../db/clientScope.js';
 import type {
   LabReportDetail,
+  CreateLabReportBody,
   LabReportListQuery,
   LabReportSummary,
   UpdateLabReportBody,
@@ -267,4 +268,49 @@ export function updateLabReport(
       results: await reportResults(client, userId, id),
     };
   });
+}
+
+// This is an advisory preview, independent of request-id replay. An equal
+// number of rows plus an empty EXCEPT ALL compares multisets, including repeats.
+export async function hasMatchingLabReport(
+  userId: string,
+  input: CreateLabReportBody,
+  authenticatedUserId?: string
+) {
+  return withClient(
+    { targetUserId: userId, actorUserId: authenticatedUserId },
+    async (client) => {
+      const result = await client.query<{ duplicate: boolean }>(
+        `
+      WITH wanted AS (
+        SELECT x.marker_key, COALESCE(x.custom_marker_id,m.id) AS custom_id, x.unit,x.value_numeric,x.value_text
+        FROM jsonb_to_recordset($5::jsonb) AS x(
+          marker_key text,custom_marker_id uuid,custom_marker_name text,unit text,value_numeric double precision,value_text text
+        )
+        LEFT JOIN lab_markers m ON m.user_id=$1 AND lower(m.name)=lower(x.custom_marker_name)
+      )
+      SELECT EXISTS (
+        SELECT 1 FROM lab_reports h
+        WHERE h.user_id=$1 AND h.collected_on=$2::date AND h.collected_time IS NOT DISTINCT FROM $3::time
+          AND trim(COALESCE(h.lab_name,''))=$4
+          AND (SELECT count(*) FROM lab_results r WHERE r.user_id=$1 AND r.report_id=h.id)=$6
+          AND NOT EXISTS (
+            SELECT * FROM wanted
+            EXCEPT ALL
+            SELECT r.marker_key,r.custom_marker_id,r.unit,r.value_numeric,r.value_text
+            FROM lab_results r WHERE r.user_id=$1 AND r.report_id=h.id
+          )
+      ) AS duplicate`,
+        [
+          userId,
+          input.entry_date,
+          input.collected_time ?? null,
+          input.lab_name?.trim() ?? '',
+          JSON.stringify(input.results),
+          input.results.length,
+        ]
+      );
+      return result.rows[0]!.duplicate;
+    }
+  );
 }

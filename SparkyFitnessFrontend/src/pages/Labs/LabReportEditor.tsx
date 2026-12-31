@@ -4,7 +4,8 @@ import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus, Trash2 } from 'lucide-react';
 import {
-  createLabReportBodySchema,
+  canRememberLabName,
+  createLabCsvReportBodySchema,
   updateLabReportBodySchema,
   isDayString,
   todayInZone,
@@ -29,6 +30,7 @@ import { usePreferences } from '@/contexts/PreferencesContext';
 import {
   useSaveLabReport,
   labReportError,
+  useLabCsvPreview,
   type LabReportSubmission as Submission,
 } from '@/hooks/Labs/useLabResults';
 import { generateClientId } from '@/utils/generateClientId';
@@ -37,6 +39,9 @@ import {
   previousReference,
   chooseReportMarker,
   reviewedMarker,
+  defaultUnit,
+  conflictingMappings,
+  chooseCsvMarker,
   markerIdentity,
   newRow,
   prepareRow,
@@ -44,6 +49,7 @@ import {
   savedRow,
   type ReportRow,
 } from './labReportDraft';
+import LabCsvSource from './LabCsvSource';
 import LabMarkerSearch, { MarkerKind } from './LabMarkerSearch';
 import LabRangeBar, { ReportRangeNotice } from './LabRangeBar';
 import LabRangeFields from './LabRangeFields';
@@ -55,6 +61,8 @@ type Props = {
   markers: LabMarker[];
   labels: LabMarkerLabels;
   sex: LabSex | null;
+  csvRows?: ReportRow[];
+  csvCollection?: { date: string; time: string };
   initial?: LabMarker | null;
   report?: LabReportDetail;
   onClose: () => void;
@@ -66,23 +74,40 @@ export default function LabReportEditor({
   labels,
   sex,
   initial,
+  csvRows,
+  csvCollection,
   report,
   onClose,
 }: Props) {
   const { t } = useTranslation();
   const { timezone, timeFormat } = usePreferences();
   const save = useSaveLabReport(owner);
+  const { check } = useLabCsvPreview(owner);
+  const [possibleRepeat, setPossibleRepeat] = useState(false);
+  // Only show the CSV default-unit hint when no saved result can give
+  // the more specific previous-unit warning.
+  const expected = ({ marker, csv }: ReportRow) => {
+    if (!csv || !marker) return '';
+    const id = markerIdentity(marker, markers);
+    return markers.find((m) => m.id === id)?.latest
+      ? ''
+      : defaultUnit(marker, markers, sex);
+  };
   // A refetch must never silently advance an open draft to a newer revision.
   const [original] = useState(report?.report);
   const [date, setDate] = useState(
-    original?.collected_on ?? (original ? '' : todayInZone(timezone))
+    original?.collected_on ??
+      csvCollection?.date ??
+      (original ? '' : todayInZone(timezone))
   );
-  const [time, setTime] = useState(original?.collected_time ?? '');
+  const [time, setTime] = useState(
+    original?.collected_time ?? csvCollection?.time ?? ''
+  );
   const [lab, setLab] = useState(original?.lab_name ?? '');
   const [rows, setRows] = useState<ReportRow[]>(() =>
     report
       ? report.results.map((r) => savedRow(r, markers, labels))
-      : [newRow(initial)]
+      : (csvRows ?? [newRow(initial)])
   );
   const [submitted, setSubmitted] = useState<Submission | null>(null);
   const [confirmedRows, setConfirmedRows] = useState<string | null>(null);
@@ -102,7 +127,9 @@ export default function LabReportEditor({
     !!original && !changedDay && rows.every((row) => row.saved);
   const today = todayInZone(timezone);
   const changedLab = !!original && lab.trim() !== (original.lab_name ?? '');
-  const identities = rows.map((r) =>
+  const included = rows.filter((row) => !row.skipped);
+  const skipped = rows.filter((row) => row.skipped);
+  const identities = included.map((r) =>
     r.marker ? markerIdentity(r.marker, markers) : null
   );
   const duplicates = new Set(
@@ -124,7 +151,9 @@ export default function LabReportEditor({
     );
     setError('');
   };
-  const review = () => {
+  const review = async () => {
+    if (pending.current) return;
+    setPossibleRepeat(false);
     setError('');
     setAttempted(true);
     if (!preserveDay && (!isDayString(date) || date > todayInZone(timezone))) {
@@ -136,9 +165,22 @@ export default function LabReportEditor({
       );
       return;
     }
-    if (prepared.some((r) => r.error)) {
-      const first = rows[prepared.findIndex((r) => r.error)];
-      if (first) document.getElementById('measurement-' + first.key)?.focus();
+    if (!included.length) {
+      setError(t('labs.report.include', 'Include at least one measurement.'));
+      return;
+    }
+    if (conflictingMappings(included)) {
+      setError(
+        t(
+          'labs.report.mappingConflict',
+          'Choose one saved match per CSV name, or clear the conflicting choices.'
+        )
+      );
+      return;
+    }
+    const first = rows.find((r, i) => !r.skipped && prepared[i]?.error);
+    if (first) {
+      document.getElementById('measurement-' + first.key)?.focus();
       setError(
         t('labs.report.fix', 'Correct or remove the highlighted measurements.')
       );
@@ -148,7 +190,7 @@ export default function LabReportEditor({
       entry_date: preserveDay ? undefined : date,
       collected_time: time || null,
       lab_name: original && !changedLab ? undefined : lab.trim() || null,
-      results: prepared.map((r) => r.result),
+      results: prepared.flatMap((r, i) => (rows[i]?.skipped ? [] : [r.result])),
     };
     const invalid = t(
       'labs.report.invalid',
@@ -165,7 +207,7 @@ export default function LabReportEditor({
       }
       setSubmitted({ id: original.id, body: parsed.data });
     } else {
-      const parsed = createLabReportBodySchema.safeParse({
+      const parsed = createLabCsvReportBodySchema.safeParse({
         ...payload,
         client_request_id: generateClientId(),
       });
@@ -173,7 +215,37 @@ export default function LabReportEditor({
         setError(invalid);
         return;
       }
-      setSubmitted({ body: parsed.data });
+      pending.current = true;
+      try {
+        const preview = {
+          ...parsed.data,
+          results: parsed.data.results.map(
+            ({ mapping: _mapping, ...result }) => result
+          ),
+        };
+        const { duplicate } = await check.mutateAsync(preview);
+        setPossibleRepeat(duplicate);
+        setSubmitted(
+          csvRows ? { csv: true, body: parsed.data } : { body: preview }
+        );
+      } catch (cause) {
+        // Servers with grouped entry but no CSV support predate this check.
+        if (!csvRows && labReportError(cause)?.status === 404) {
+          setSubmitted({ body: parsed.data });
+          setPossibleRepeat(false);
+          setRows(reviewRows);
+          setConfirmedRows(null);
+          return;
+        }
+        setError(
+          t(
+            'labs.report.checkFailed',
+            'Could not check for matching reports. Retry review.'
+          )
+        );
+      } finally {
+        pending.current = false;
+      }
     }
     setRows(reviewRows);
     setConfirmedRows(null);
@@ -219,16 +291,20 @@ export default function LabReportEditor({
       // Marker checks run after replay and revision checks. A typed
       // rejection means the write rolled back, even on a retry.
       const data = failure?.data;
-      const position =
+      const submittedIndex =
         data && typeof data === 'object' && 'position' in data
           ? data.position
           : undefined;
+      // The server numbers only the measurements included in the save.
+      const position =
+        typeof submittedIndex === 'number'
+          ? rows.findIndex((row) => row === included[submittedIndex])
+          : -1;
       const changed = failure?.code === 'LAB_MARKER_CHANGED';
       const unavailable = failure?.code === 'LAB_MARKER_UNAVAILABLE';
       if (
         status === 400 &&
         (changed || unavailable || failure?.code === 'LAB_MARKER_NAME_TAKEN') &&
-        typeof position === 'number' &&
         rows[position] &&
         !rows[position].saved
       ) {
@@ -319,9 +395,11 @@ export default function LabReportEditor({
           <DialogTitle>
             {submitted
               ? t('labs.report.review', 'Review report')
-              : original
-                ? t('labs.report.edit', 'Edit report')
-                : t('labs.add', 'Add lab result')}
+              : csvRows
+                ? t('labs.report.csv', 'Import lab results from CSV')
+                : original
+                  ? t('labs.report.edit', 'Edit report')
+                  : t('labs.add', 'Add lab result')}
           </DialogTitle>
         </DialogHeader>
         <div
@@ -331,7 +409,13 @@ export default function LabReportEditor({
           {submitted ? (
             <div className="space-y-3">
               <p className="text-sm font-medium break-words">
-                {[lab, date, formatLabTime(time, timeFormat)]
+                {[
+                  submitted.body.lab_name === undefined
+                    ? original?.lab_name
+                    : submitted.body.lab_name,
+                  submitted.body.entry_date,
+                  formatLabTime(submitted.body.collected_time, timeFormat),
+                ]
                   .filter(Boolean)
                   .join(' · ')}
               </p>
@@ -360,12 +444,23 @@ export default function LabReportEditor({
                   )}
                 </p>
               )}
+              {possibleRepeat && (
+                <p
+                  role="alert"
+                  className="rounded-lg border border-amber-500 p-3 text-sm"
+                >
+                  {t(
+                    'labs.report.repeat',
+                    'A report with these collection details and measurements already exists. Save anyway creates a separate report.'
+                  )}
+                </p>
+              )}
               {submitted.body.results.some((r) => r.ranges) && (
                 <ReportRangeNotice />
               )}
               <ul className="divide-y rounded-lg border">
                 {submitted.body.results.map((result, i) => {
-                  const row = rows[i];
+                  const row = included[i];
                   if (!row) return null;
                   const rowDay = changedDay
                     ? date
@@ -382,6 +477,7 @@ export default function LabReportEditor({
                       key={row.key}
                       className="space-y-1 p-3 text-sm break-words"
                     >
+                      <LabCsvSource row={row} expected={expected(row)} review />
                       <div className="flex flex-wrap justify-between gap-2">
                         <span>
                           {row.marker?.name}
@@ -430,6 +526,15 @@ export default function LabReportEditor({
                   );
                 })}
               </ul>
+              {skipped.length > 0 && (
+                <p className="text-sm break-words">
+                  {t('labs.report.skipped', 'Skipped rows')}
+                  {' · '}
+                  {skipped
+                    .map((r) => [r.csv?.number, r.csv?.name].join(' '))
+                    .join(', ')}
+                </p>
+              )}
               {duplicates.size > 0 && (
                 <div className="space-y-2 rounded-lg border border-amber-500 p-3 text-sm">
                   <p>
@@ -437,7 +542,7 @@ export default function LabReportEditor({
                       'labs.report.duplicates',
                       'Repeated measurements will be saved separately.'
                     )}{' '}
-                    {rows
+                    {included
                       .filter(
                         (_, i) =>
                           duplicates.has(identities[i] ?? null) &&
@@ -464,7 +569,7 @@ export default function LabReportEditor({
               )}
             </div>
           ) : (
-            <>
+            <fieldset disabled={check.isPending} className="min-w-0 space-y-4">
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                 <Label className="col-span-2 grid gap-2 sm:col-span-1">
                   {t('labs.labName', 'Lab')}
@@ -488,6 +593,7 @@ export default function LabReportEditor({
                     {t('labs.report.time', 'Time (optional)')}
                   </Label>
                   <TimeInput
+                    disabled={check.isPending}
                     aria-labelledby="lab-collection-time"
                     value={time}
                     onChange={setTime}
@@ -496,7 +602,7 @@ export default function LabReportEditor({
               </div>
               {rows.map((row, i) => {
                 const bounds = reportBounds(row);
-                const previous = previousReference(row, markers);
+                const previous = !csvRows && previousReference(row, markers);
                 const change = (fields: Partial<ReportRow>) => patch(i, fields);
                 const issue = prepared[i]?.error;
                 return (
@@ -511,231 +617,285 @@ export default function LabReportEditor({
                         number: i + 1,
                       })}
                     </legend>
-                    <div className="flex items-center justify-between gap-2">
-                      <strong className="min-w-0 break-words">
-                        {row.marker?.name}
-                        {row.marker && <MarkerKind kind={row.marker.kind} />}
-                      </strong>
-                      <div className="ml-auto flex items-center">
-                        {row.marker && !row.saved && !row.changingMarker && (
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => change({ changingMarker: true })}
-                          >
-                            {t('labs.changeMarker', 'Change')}
-                          </Button>
-                        )}
-                        {rows.length > 1 && (
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            aria-label={t(
-                              'labs.report.remove',
-                              'Remove measurement {{number}}',
-                              { number: i + 1 }
-                            )}
-                            onClick={() =>
-                              setRows((prev) =>
-                                prev.filter((r) => r.key !== row.key)
-                              )
-                            }
-                          >
-                            <Trash2 className="size-4" />
-                          </Button>
-                        )}
-                      </div>
-                    </div>
-                    {!row.marker || row.changingMarker ? (
-                      <LabMarkerSearch
-                        markers={markers}
-                        labels={labels}
-                        onChoose={(marker) =>
-                          change(chooseReportMarker(row, marker, markers, sex))
-                        }
-                      />
-                    ) : (
+                    <LabCsvSource
+                      row={row}
+                      change={change}
+                      expected={expected(row)}
+                    />
+                    {!row.skipped && (
                       <>
-                        <LabFastingControl
-                          id={'fasting-' + row.key}
-                          value={row.fasting ?? null}
-                          onChange={(fasting) => change({ fasting })}
-                        />
-                        {!row.text && prepared[i]?.result?.value_text && (
-                          <span>{prepared[i]?.result?.value_text}</span>
-                        )}
-                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-                          <Label className="grid gap-2">
-                            {t('labs.value', 'Result')}
-                            <Input
-                              inputMode={row.text ? 'text' : 'decimal'}
-                              maxLength={200}
-                              value={row.value}
-                              onChange={(e) =>
-                                change({ value: e.target.value })
-                              }
-                            />
-                          </Label>
-                          <Label className="grid gap-2">
-                            {t('labs.unit', 'Unit')}
-                            <Input
-                              maxLength={40}
-                              value={row.unit}
-                              onBlur={() => {
-                                // Bind printed bounds only after the first complete unit.
-                                if (
-                                  !row.boundsUnit?.trim() &&
-                                  row.unit.trim() &&
-                                  (row.low || row.high)
-                                )
-                                  change({ boundsUnit: row.unit.trim() });
-                              }}
-                              onChange={(e) =>
-                                change({
-                                  unit: e.target.value,
-                                  unitEdited: true,
-                                })
-                              }
-                            />
-                          </Label>
-                          <label className="col-span-2 flex items-center gap-2 text-sm sm:col-span-1 sm:mt-5">
-                            <input
-                              type="checkbox"
-                              checked={row.text}
-                              onChange={(e) =>
-                                change({ text: e.target.checked })
-                              }
-                            />
-                            {t('labs.report.text', 'Text result')}
-                          </label>
-                        </div>
-                        <LabRangeFields row={row} change={change} />
-                        {!row.text && (
-                          <LabUnitNotice
-                            marker={row.marker}
-                            destinationKey={
-                              row.marker?.kind === 'builtin'
-                                ? row.marker.key
-                                : null
-                            }
-                            customId={
-                              row.marker?.kind === 'custom'
-                                ? row.marker.id
-                                : null
-                            }
-                            markers={markers}
-                            saved={row.saved}
-                            unit={row.unit}
-                          />
-                        )}
-                        {previous && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => change(copyReference(previous))}
-                          >
-                            {t(
-                              'labs.report.copyReference',
-                              'Use previous reference {{range}}',
-                              {
-                                range: formatLabRange(
-                                  previous.ref_range_low,
-                                  previous.ref_range_high,
-                                  previous.unit
-                                ),
-                              }
+                        <div className="flex items-center justify-between gap-2">
+                          <strong className="min-w-0 break-words">
+                            {row.marker?.name}
+                            {row.marker && (
+                              <MarkerKind kind={row.marker.kind} />
                             )}
-                          </Button>
-                        )}
-                        <details
-                          open={
-                            !!(
-                              row.referenceSource ||
-                              row.saved?.notes ||
-                              row.saved?.ref_range_low != null ||
-                              row.saved?.ref_range_high != null
-                            )
-                          }
-                        >
-                          <summary className="cursor-pointer text-sm text-muted-foreground">
-                            {t('labs.report.more', 'Reference range and notes')}
-                          </summary>
-                          <div className="mt-3 grid grid-cols-2 gap-3">
-                            <Label className="grid gap-2">
-                              {t('labs.rangeLow', 'Low')}
-                              <Input
-                                inputMode="decimal"
-                                value={bounds.low}
-                                onChange={(e) =>
-                                  change({
-                                    ...bounds,
-                                    boundsUnit: row.unit,
-                                    low: e.target.value,
-                                  })
-                                }
-                              />
-                            </Label>
-                            <Label className="grid gap-2">
-                              {t('labs.rangeHigh', 'High')}
-                              <Input
-                                inputMode="decimal"
-                                value={bounds.high}
-                                onChange={(e) =>
-                                  change({
-                                    ...bounds,
-                                    boundsUnit: row.unit,
-                                    high: e.target.value,
-                                  })
-                                }
-                              />
-                            </Label>
-                            <Label className="col-span-2 grid gap-2">
-                              {t('labs.notes', 'Notes')}
-                              <Textarea
-                                maxLength={2000}
-                                value={row.notes}
-                                onChange={(e) =>
-                                  change({ notes: e.target.value })
-                                }
-                              />
-                            </Label>
-                          </div>
-                        </details>
-                      </>
-                    )}
-                    {attempted && issue && (
-                      <p className="text-sm text-destructive">
-                        {issue === 'marker'
-                          ? t('labs.report.pick', 'Choose a measurement.')
-                          : issue === 'bands'
-                            ? t(
-                                'labs.report.invalidBands',
-                                'Check the unit and ranges. Use fully nested intervals or separate intervals that do not overlap.'
-                              )
-                            : issue === 'range'
-                              ? t(
-                                  'labs.rangeInvalid',
-                                  'Enter numbers, with the low value not above the high value.'
-                                )
-                              : t(
-                                  'labs.report.value',
-                                  'Enter a number or select Text result.'
+                          </strong>
+                          <div className="ml-auto flex items-center">
+                            {row.marker &&
+                              !row.saved &&
+                              !row.changingMarker && (
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() =>
+                                    change({ changingMarker: true })
+                                  }
+                                >
+                                  {t('labs.changeMarker', 'Change')}
+                                </Button>
+                              )}
+                            {!row.csv && rows.length > 1 && (
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                aria-label={t(
+                                  'labs.report.remove',
+                                  'Remove measurement {{number}}',
+                                  { number: i + 1 }
                                 )}
-                      </p>
+                                onClick={() =>
+                                  setRows((prev) =>
+                                    prev.filter((r) => r.key !== row.key)
+                                  )
+                                }
+                              >
+                                <Trash2 className="size-4" />
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                        {!row.marker || row.changingMarker ? (
+                          <LabMarkerSearch
+                            markers={markers}
+                            labels={labels}
+                            initialQuery={
+                              row.csv && canRememberLabName(row.csv)
+                                ? row.csv.name
+                                : ''
+                            }
+                            autoFocus={!row.csv}
+                            onChoose={(marker) =>
+                              row.csv
+                                ? change(chooseCsvMarker(row, marker))
+                                : change(
+                                    chooseReportMarker(
+                                      row,
+                                      marker,
+                                      markers,
+                                      sex
+                                    )
+                                  )
+                            }
+                          />
+                        ) : (
+                          <>
+                            <LabFastingControl
+                              id={'fasting-' + row.key}
+                              value={row.fasting ?? null}
+                              disabled={check.isPending}
+                              onChange={(fasting) => change({ fasting })}
+                            />
+                            {!row.text && prepared[i]?.result?.value_text && (
+                              <span>{prepared[i]?.result?.value_text}</span>
+                            )}
+                            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                              <Label className="grid gap-2">
+                                {t('labs.value', 'Result')}
+                                <Input
+                                  inputMode={row.text ? 'text' : 'decimal'}
+                                  maxLength={200}
+                                  value={row.value}
+                                  onChange={(e) =>
+                                    change({ value: e.target.value })
+                                  }
+                                />
+                              </Label>
+                              <Label className="grid gap-2">
+                                {t('labs.unit', 'Unit')}
+                                <Input
+                                  maxLength={40}
+                                  value={row.unit}
+                                  onBlur={() => {
+                                    // Bind printed bounds only after the first complete unit.
+                                    if (
+                                      !row.boundsUnit?.trim() &&
+                                      row.unit.trim() &&
+                                      (row.low || row.high)
+                                    )
+                                      change({ boundsUnit: row.unit.trim() });
+                                  }}
+                                  onChange={(e) =>
+                                    change({
+                                      unit: e.target.value,
+                                      unitEdited: true,
+                                    })
+                                  }
+                                />
+                              </Label>
+                              <label className="col-span-2 flex items-center gap-2 text-sm sm:col-span-1 sm:mt-5">
+                                <input
+                                  type="checkbox"
+                                  checked={row.text}
+                                  onChange={(e) =>
+                                    change({ text: e.target.checked })
+                                  }
+                                />
+                                {t('labs.report.text', 'Text result')}
+                              </label>
+                            </div>
+                            <LabRangeFields row={row} change={change} />
+                            {!row.text && (
+                              <LabUnitNotice
+                                marker={row.marker}
+                                destinationKey={
+                                  row.marker?.kind === 'builtin'
+                                    ? row.marker.key
+                                    : null
+                                }
+                                customId={
+                                  row.marker?.kind === 'custom'
+                                    ? row.marker.id
+                                    : null
+                                }
+                                markers={markers}
+                                saved={row.saved}
+                                unit={row.unit}
+                              />
+                            )}
+                            {previous && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => change(copyReference(previous))}
+                              >
+                                {t(
+                                  'labs.report.copyReference',
+                                  'Use previous reference {{range}}',
+                                  {
+                                    range: formatLabRange(
+                                      previous.ref_range_low,
+                                      previous.ref_range_high,
+                                      previous.unit
+                                    ),
+                                  }
+                                )}
+                              </Button>
+                            )}
+                            <details
+                              open={
+                                !!(
+                                  row.referenceSource ||
+                                  row.saved?.notes ||
+                                  row.saved?.ref_range_low != null ||
+                                  row.saved?.ref_range_high != null
+                                )
+                              }
+                            >
+                              <summary className="cursor-pointer text-sm text-muted-foreground">
+                                {t(
+                                  'labs.report.more',
+                                  'Reference range and notes'
+                                )}
+                              </summary>
+                              <div className="mt-3 grid grid-cols-2 gap-3">
+                                <Label className="grid gap-2">
+                                  {t('labs.rangeLow', 'Low')}
+                                  <Input
+                                    inputMode="decimal"
+                                    value={bounds.low}
+                                    onChange={(e) =>
+                                      change({
+                                        ...bounds,
+                                        boundsUnit: row.unit,
+                                        low: e.target.value,
+                                      })
+                                    }
+                                  />
+                                </Label>
+                                <Label className="grid gap-2">
+                                  {t('labs.rangeHigh', 'High')}
+                                  <Input
+                                    inputMode="decimal"
+                                    value={bounds.high}
+                                    onChange={(e) =>
+                                      change({
+                                        ...bounds,
+                                        boundsUnit: row.unit,
+                                        high: e.target.value,
+                                      })
+                                    }
+                                  />
+                                </Label>
+                                <Label className="col-span-2 grid gap-2">
+                                  {t('labs.notes', 'Notes')}
+                                  <Textarea
+                                    maxLength={2000}
+                                    value={row.notes}
+                                    onChange={(e) =>
+                                      change({ notes: e.target.value })
+                                    }
+                                  />
+                                </Label>
+                              </div>
+                            </details>
+                          </>
+                        )}
+                        {(attempted || row.csv) && issue && (
+                          <p className="text-sm text-destructive">
+                            {issue === 'decimal'
+                              ? t(
+                                  'labs.report.ambiguousEdit',
+                                  'Use an unambiguous number, such as 1234 for a whole number or 1.2340 for a decimal.'
+                                )
+                              : issue === 'unit'
+                                ? t(
+                                    'labs.report.checkUnit',
+                                    'Enter a unit of up to 40 characters.'
+                                  )
+                                : issue === 'columns'
+                                  ? t(
+                                      'labs.report.checkCells',
+                                      'Check the original cells or skip this row.'
+                                    )
+                                  : issue === 'marker'
+                                    ? t(
+                                        'labs.report.pick',
+                                        'Choose a measurement.'
+                                      )
+                                    : issue === 'bands'
+                                      ? t(
+                                          'labs.report.invalidBands',
+                                          'Check the unit and ranges. Use fully nested intervals or separate intervals that do not overlap.'
+                                        )
+                                      : issue === 'range'
+                                        ? t(
+                                            'labs.rangeInvalid',
+                                            'Enter numbers, with the low value not above the high value.'
+                                          )
+                                        : t(
+                                            'labs.report.value',
+                                            'Enter a number or select Text result.'
+                                          )}
+                          </p>
+                        )}
+                      </>
                     )}
                   </fieldset>
                 );
               })}
-              <Button
-                variant="outline"
-                className="w-full"
-                disabled={rows.length >= 200}
-                onClick={() => setRows((prev) => [...prev, newRow()])}
-              >
-                <Plus className="mr-2 size-4" />
-                {t('labs.report.another', 'Add another measurement')}
-              </Button>
-            </>
+              {!csvRows && (
+                <Button
+                  variant="outline"
+                  className="w-full"
+                  disabled={rows.length >= 200}
+                  onClick={() => setRows((prev) => [...prev, newRow()])}
+                >
+                  <Plus className="mr-2 size-4" />
+                  {t('labs.report.another', 'Add another measurement')}
+                </Button>
+              )}
+            </fieldset>
           )}
         </div>
         {error && (
@@ -745,13 +905,19 @@ export default function LabReportEditor({
         )}
         <DialogFooter className="items-center gap-2">
           <span className="mr-auto text-sm text-muted-foreground">
-            {t('labs.report.count', 'Measurements: {{total}}', {
-              total: rows.length,
-            })}
+            {csvRows
+              ? t(
+                  'labs.report.csvCount',
+                  '{{total}} included · {{skipped}} skipped',
+                  { total: included.length, skipped: skipped.length }
+                )
+              : t('labs.report.count', 'Measurements: {{total}}', {
+                  total: rows.length,
+                })}
           </span>
           <Button
             variant="outline"
-            disabled={save.isPending}
+            disabled={save.isPending || check.isPending}
             onClick={() => {
               if (submitted && !uncertain && !stale) {
                 setSubmitted(null);
@@ -772,10 +938,15 @@ export default function LabReportEditor({
             >
               {uncertain
                 ? t('common.retry', 'Retry')
-                : t('common.save', 'Save')}
+                : possibleRepeat
+                  ? t('labs.report.anyway', 'Save anyway')
+                  : t('common.save', 'Save')}
             </Button>
           ) : (
-            <Button onClick={review}>
+            <Button
+              disabled={check.isPending || !included.length}
+              onClick={review}
+            >
               {t('labs.report.review', 'Review report')}
             </Button>
           )}

@@ -45,6 +45,8 @@ export interface CsvParseResult<
 }
 
 export interface ParseCsvOptions {
+  /** Keep empty records when the importer needs physical source line numbers. */
+  keepEmptyLines?: boolean;
   /** Column names to scan for decimal-format evidence. Omit to skip detection (defaults to 'us'). */
   numericColumns?: string[];
   /** Cap on rows Papa parses — pass a small number for a live preview. */
@@ -69,7 +71,7 @@ export function parseCsv<
 ): CsvParseResult<T> {
   const papaConfig: Papa.ParseConfig<T> = {
     header: true,
-    skipEmptyLines: true,
+    skipEmptyLines: !opts.keepEmptyLines,
     transformHeader: trimHeader,
     quoteChar: options.quoteChar,
   };
@@ -139,3 +141,42 @@ export function parseCsvHeaders(
 
 /** Shared upper bound on file size for text-based import (was Health-only; now applies to all). */
 export const MAX_CSV_FILE_SIZE_BYTES = 25 * 1024 * 1024;
+
+// Read positional records when the header itself is part of the preview.
+// In header mode Papa renames duplicate and blank headings, losing the
+// distinction between e.g. two identically labelled collections.
+export function parseCsvRecords(
+  text: string,
+  options: CsvFormatOptions,
+  limits: { rows: number; columns: number }
+) {
+  const records: { line: number; cells: string[] }[] = [];
+  const warnings: CsvParseWarning[] = [];
+  let line = 1;
+  let overflow: 'limit' | 'columns' | undefined;
+  let delimiter: CsvDelimiter | null = null;
+  Papa.parse<string[]>(text, {
+    quoteChar: options.quoteChar,
+    delimiter: options.delimiter === 'auto' ? '' : options.delimiter,
+    step({ data: cells, errors, meta }, parser) {
+      delimiter = meta.delimiter as CsvDelimiter;
+      const start = line++;
+      for (const error of errors)
+        warnings.push({ code: error.code, message: error.message, row: start });
+      if (cells.length > limits.columns) {
+        overflow = 'columns';
+        parser.abort();
+        return;
+      }
+      for (const cell of cells) line += cell.match(/\r\n?|\n/g)?.length ?? 0;
+      if (cells.every((cell) => !cell.trim())) return;
+      if (records.length >= limits.rows) {
+        overflow = 'limit';
+        parser.abort();
+        return;
+      }
+      records.push({ line: start, cells });
+    },
+  });
+  return { records, warnings, delimiter, overflow };
+}

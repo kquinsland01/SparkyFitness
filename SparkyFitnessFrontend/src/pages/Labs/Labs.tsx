@@ -1,3 +1,4 @@
+import LabCsvDialog from './LabCsvDialog';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQueryClient } from '@tanstack/react-query';
@@ -136,6 +137,7 @@ const ProfileLabs = ({
   const [addOpen, setAddOpen] = useState(false);
   const addResult = () =>
     reports.data ? setGroupOpen(true) : setAddOpen(true);
+  const [csvOpen, setCsvOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [clinicalImportOpen, setClinicalImportOpen] = useState(false);
   const [editing, setEditing] = useState<LabResultResponse | null>(null);
@@ -272,6 +274,20 @@ const ProfileLabs = ({
                     {t('labs.import.fromReport', 'From a report (PDF / image)')}
                   </span>
                 </DropdownMenuItem>
+                {reports.data && (
+                  <DropdownMenuItem
+                    disabled={
+                      !customMarkers.isSuccess ||
+                      !latest.isSuccess ||
+                      customMarkers.isFetching
+                    }
+                    onSelect={() => setCsvOpen(true)}
+                    className="cursor-pointer"
+                  >
+                    <FileSpreadsheet className="mr-2 h-4 w-4" />
+                    {t('labs.report.fromCsv', 'From CSV')}
+                  </DropdownMenuItem>
+                )}
                 <DropdownMenuItem
                   onSelect={() => setClinicalImportOpen(true)}
                   className="cursor-pointer"
@@ -731,6 +747,15 @@ const ProfileLabs = ({
         />
       )}
 
+      {csvOpen && (
+        <LabCsvDialog
+          owner={owner}
+          markers={markers}
+          labels={labels}
+          sex={sex}
+          onClose={() => setCsvOpen(false)}
+        />
+      )}
       {moving && (
         <LabResultMoveDialog
           owner={owner}
@@ -836,7 +861,7 @@ const ProfileLabs = ({
         title={t('labs.import.deleteTitle', 'Delete imported results')}
         description={t(
           'labs.import.deleteReportsMessage',
-          'Delete all imported reports and any results added to them later? Custom markers left empty by this action will also be deleted. Manual reports and standalone results are kept.'
+          'Delete all imported reports, including CSV and PDF or image imports, and any results added to them later? Custom markers left empty by this action and their saved matches will also be deleted. Manual reports and standalone results are kept.'
         )}
         variant="destructive"
         confirmLabel={t('common.delete', 'Delete')}

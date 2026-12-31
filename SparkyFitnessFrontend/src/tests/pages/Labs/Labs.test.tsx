@@ -1144,7 +1144,229 @@ describe('grouped lab reports', () => {
       { ...report, result_count: 1, marker_ids: ['hba1c'] },
     ]);
     api.getLabReport.mockResolvedValue(detail);
+    api.checkLabDuplicate.mockResolvedValue({ duplicate: false });
     api.saveLabReport.mockResolvedValue(detail);
+  });
+  const previewFile = async (content: string) => {
+    api.lookupLabAliases.mockResolvedValue([]);
+    api.checkLabDuplicate.mockResolvedValue({ duplicate: false });
+    renderPage();
+    await screen.findByRole('tab', { name: 'By report' });
+    fireEvent.pointerDown(button('Import data'), { button: 0, ctrlKey: false });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'From CSV' }));
+    const file = {
+      text: async () => content,
+      size: 300,
+    };
+    fireEvent.change(await screen.findByLabelText('Lab CSV file'), {
+      target: { files: [file] },
+    });
+    await screen.findByText(/Column mapping/);
+  };
+  const upload = async (rows: string) => {
+    await previewFile(
+      'Measurement,Unit,Optimal Range,Good Range,Fair Range,actual value\n' +
+        rows
+    );
+    await waitFor(() => expect(button('Check measurements')).toBeEnabled());
+    fireEvent.click(button('Check measurements'));
+    await screen.findByLabelText('Collection date');
+    change('Collection date', '2026-06-12');
+  };
+
+  it('shows one previous-unit warning through CSV review and saves the printed scale', async () => {
+    await upload('HbA1c,mmol/mol,20-35,18-40,15-42,34');
+    const notice = /Previous unit: %.*mmol\/mol/;
+    expect(screen.getByText(notice)).toBeInTheDocument();
+    expect(screen.queryByText(/This marker usually uses/)).toBeNull();
+    fireEvent.click(button('Review report'));
+    const save = await screen.findByRole('button', { name: 'Save' });
+    expect(screen.getByText(notice)).toBeInTheDocument();
+    fireEvent.click(save);
+    await waitFor(() => expect(api.saveLabReport).toHaveBeenCalledTimes(1));
+    expect(api.saveLabReport.mock.calls[0]?.[0].body.results[0]).toMatchObject({
+      unit: 'mmol/mol',
+      value_numeric: 34,
+      ranges: { unit: 'mmol/mol' },
+    });
+  });
+
+  it('requires confirmation before lookup and only copies the timestamp on request', async () => {
+    await previewFile(
+      [
+        ',,,,,"Jun 12, 2026, 8:45 AM PDT"',
+        '"Exported: Jun 13, 2026",Unit,Optimal,Good,Fair,Panel',
+        'Group A,,,,,',
+        'HDL Cholesterol,mg/dL,80-100,60-100,40-100,62',
+      ].join('\n')
+    );
+    expect(screen.getByRole('combobox', { name: 'Header row' })).toHaveValue(
+      '2'
+    );
+    expect(button('Check measurements')).toBeDisabled();
+    const timestamp = screen.getByLabelText(/as the local collection date/);
+    expect(timestamp).not.toBeChecked();
+    expect(api.lookupLabAliases).not.toHaveBeenCalled();
+    const confirm = screen.getByLabelText(/I checked the header/);
+    fireEvent.click(confirm);
+    expect(button('Check measurements')).toBeEnabled();
+    const sections = screen.getByLabelText(/name-only rows as section/);
+    fireEvent.click(sections);
+    expect(screen.getByText(/Found 2 rows/)).toBeInTheDocument();
+    expect(confirm).not.toBeChecked();
+    fireEvent.click(sections);
+    fireEvent.click(timestamp);
+    fireEvent.click(confirm);
+    fireEvent.click(button('Check measurements'));
+    expect(await screen.findByLabelText('Collection date')).toHaveValue(
+      '2026-06-12'
+    );
+    expect(document.querySelector('input[type=time]')).toHaveValue('08:45');
+    expect(screen.getByText('Group A')).toBeInTheDocument();
+    expect(screen.getByText('CSV row 4')).toBeInTheDocument();
+    expect(api.lookupLabAliases).toHaveBeenCalledWith('u1', [
+      'HDL Cholesterol',
+    ]);
+    expect(api.saveLabReport).not.toHaveBeenCalled();
+  });
+  it('requires an explicit, unique result column and clears stale confirmations', async () => {
+    await previewFile(
+      'Test,Units,Optimal,Good,Fair,Value,Value\nHbA1c,%,,,,5.1,5.3'
+    );
+    const value = screen.getByRole('combobox', { name: 'Actual value' });
+    expect(value).toHaveValue('-1');
+    expect(button('Check measurements')).toBeDisabled();
+    fireEvent.change(value, { target: { value: '1' } });
+    expect(button('Check measurements')).toBeDisabled();
+    fireEvent.change(value, { target: { value: '5' } });
+    fireEvent.click(screen.getByLabelText(/I checked the header/));
+    fireEvent.change(value, { target: { value: '6' } });
+    expect(button('Check measurements')).toBeDisabled();
+    fireEvent.click(screen.getByLabelText(/I checked the header/));
+    fireEvent.click(button('Check measurements'));
+    expect(await screen.findByLabelText('Result')).toHaveValue('5.3');
+  });
+
+  it('corrects a spacing suggestion, skips a broken row and rechecks before saving', async () => {
+    await upload(
+      'Lipoprotein (a),mg/dL,-,0 - 30,0 - 50,172.2\nUnmapped,%,,,,abc'
+    );
+    expect(api.lookupLabAliases).toHaveBeenCalledWith('u1', [
+      'Lipoprotein (a)',
+      'Unmapped',
+    ]);
+    fireEvent.click(button('Review report'));
+    expect(api.checkLabDuplicate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /Use Lipoprotein/ }));
+    fireEvent.click(
+      screen.getByLabelText('Remember this match for future imports')
+    );
+    fireEvent.click(screen.getAllByText('Skip row')[1]!);
+    fireEvent.click(button('Undo skip'));
+    fireEvent.click(screen.getAllByText('Skip row')[1]!);
+    api.checkLabDuplicate.mockResolvedValueOnce({ duplicate: true });
+    fireEvent.click(button('Review report'));
+    await screen.findByRole('button', { name: 'Save anyway' });
+    expect(api.saveLabReport).not.toHaveBeenCalled();
+    expect(
+      api.checkLabDuplicate.mock.calls[0]?.[1].results[0]
+    ).not.toHaveProperty('mapping');
+    fireEvent.click(button('Back'));
+    fireEvent.change(document.querySelector('input[type=time]')!, {
+      target: { value: '09:45' },
+    });
+    fireEvent.click(button('Review report'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(api.saveLabReport).toHaveBeenCalledTimes(1));
+    expect(api.checkLabDuplicate).toHaveBeenCalledTimes(2);
+    expect(api.saveLabReport.mock.calls[0]?.[0]).toMatchObject({
+      csv: true,
+      body: {
+        collected_time: '09:45',
+        results: [
+          {
+            marker_key: 'lipoprotein_a',
+            value_numeric: 172.2,
+            unit: 'mg/dL',
+            ranges: { optimal: null, good: { high: 30 } },
+            mapping: { source_name: 'Lipoprotein (a)', action: 'remember' },
+          },
+        ],
+      },
+    });
+  });
+
+  it('keeps the CSV fields while overriding an exact match twice and correcting invalid data', async () => {
+    await upload('HDL Cholesterol,mg/dL,80 - 105,60 - 100,40 - 100,abc');
+    fireEvent.click(button('Review report'));
+    expect(api.checkLabDuplicate).not.toHaveBeenCalled();
+    change('Result', '62');
+    fireEvent.click(button('Change'));
+    change('Search markers', 'Ferritin');
+    fireEvent.click(button('Ferritin'));
+    fireEvent.click(button('Change'));
+    change('Search markers', 'LDL Cholesterol');
+    fireEvent.click(button('LDL Cholesterol'));
+    expect(screen.getByLabelText('Optimal')).toHaveValue('80 - 105');
+    expect(screen.getByLabelText('Unit')).toHaveValue('mg/dL');
+    change('Optimal', '80 - 100');
+    fireEvent.click(button('Review report'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(api.saveLabReport).toHaveBeenCalledTimes(1));
+    expect(api.saveLabReport.mock.calls[0]?.[0].body.results).toMatchObject([
+      {
+        marker_key: 'ldl',
+        value_numeric: 62,
+        ranges: { optimal: { high: 100 } },
+      },
+    ]);
+  });
+
+  it('offers both built-in and custom matches even when parenthesis spacing differs', async () => {
+    api.listLabMarkers.mockResolvedValue([
+      customMarker({ name: 'Lipoprotein (a)' }),
+    ]);
+    await upload('Lipoprotein (a),mg/dL,,,,172.2');
+    expect(button('Use Lipoprotein (a) Custom')).toBeInTheDocument();
+    fireEvent.click(button('Use Lipoprotein(a) Built-in'));
+    fireEvent.click(button('Review report'));
+    await screen.findByRole('button', { name: 'Save' });
+    expect(api.checkLabDuplicate.mock.calls[0]?.[1].results).toMatchObject([
+      { marker_key: 'lipoprotein_a' },
+    ]);
+  });
+  it('requires disambiguation of newly ambiguous numbers in automatic mode', async () => {
+    await upload('HDL Cholesterol,mg/dL,,,,"1,234*"');
+    change('Result', '1,234');
+    expect(screen.getByText(/Use an unambiguous number/)).toBeInTheDocument();
+    change('Result', '1234');
+    change('Good', '0 - 1,234');
+    fireEvent.click(button('Review report'));
+    expect(api.checkLabDuplicate).not.toHaveBeenCalled();
+    change('Good', '0 - 1234');
+    fireEvent.click(button('Review report'));
+    await screen.findByRole('button', { name: 'Save' });
+    expect(api.checkLabDuplicate.mock.calls[0]?.[1].results).toMatchObject([
+      { value_numeric: 1234, ranges: { good: { high: 1234 } } },
+    ]);
+  });
+
+  it('requires a choice on ambiguous names and does not persist cancelled changes', async () => {
+    api.listLabMarkers.mockResolvedValue([customMarker({ name: 'HbA1c' })]);
+    await upload('HbA1c,%,,,,5.1');
+    expect(screen.getByText(/Several markers match/)).toBeInTheDocument();
+    fireEvent.click(button('Skip row'));
+    expect(button('Review report')).toBeDisabled();
+    fireEvent.click(button('Undo skip'));
+    fireEvent.click(button('HbA1c Custom'));
+    fireEvent.click(button('Review report'));
+    await screen.findByRole('button', { name: 'Save' });
+    expect(api.checkLabDuplicate.mock.calls[0]?.[1].results).toMatchObject([
+      { custom_marker_id: customMarker().id },
+    ]);
+    fireEvent.click(button('Back'));
+    fireEvent.click(button('Cancel'));
+    expect(api.saveLabReport).not.toHaveBeenCalled();
   });
   const open = async () => {
     renderPage();
@@ -1217,6 +1439,40 @@ describe('grouped lab reports', () => {
     expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
   });
 
+  it('checks new manual reports and allows an explicit repeat', async () => {
+    await open();
+    api.checkLabDuplicate.mockResolvedValueOnce({ duplicate: true });
+    fireEvent.click(button('Review report'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save anyway' }));
+    await waitFor(() => expect(api.saveLabReport).toHaveBeenCalledTimes(1));
+    expect(api.saveLabReport.mock.calls[0]?.[0]).not.toHaveProperty('csv');
+  });
+  it('can forget a saved choice and retry only the confirmed snapshot', async () => {
+    api.lookupLabAliases.mockResolvedValueOnce([
+      {
+        marker_key: 'hdl',
+        custom_marker_id: null,
+        source_name: 'X',
+        normalized_name: 'x',
+      },
+    ]);
+    api.saveLabReport.mockRejectedValueOnce(new Error('lost response'));
+    await upload('X,mg/dL,,,,61');
+    expect(screen.getByText('Previously chosen')).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText('Forget the previous match'));
+    fireEvent.click(button('Skip row'));
+    fireEvent.click(button('Undo skip'));
+    fireEvent.click(button('Review report'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(api.saveLabReport).toHaveBeenCalledTimes(2));
+    const [first, second] = api.saveLabReport.mock.calls;
+    expect(first).toEqual(second);
+    expect(first?.[0].body.results).toMatchObject([
+      { marker_key: 'hdl', mapping: { source_name: 'X', action: 'forget' } },
+    ]);
+  });
+
   it('warns at entry and review but preserves the entered value and unit on save', async () => {
     await open();
     const notice = /Previous unit: %.*mmol\/mol/;
@@ -1279,6 +1535,7 @@ describe('grouped lab reports', () => {
       target: { value: 'Negative' },
     });
     fireEvent.click(button('Review report'));
+    await screen.findByRole('button', { name: 'Save' });
     expect(api.saveLabReport).not.toHaveBeenCalled();
     expect(
       screen.getByText('Test Lab · 2026-02-01 · 09:30')
@@ -1312,12 +1569,12 @@ describe('grouped lab reports', () => {
       target: { value: '6.1' },
     });
     fireEvent.click(button('Review report'));
-    expect(button('Save')).toBeDisabled();
+    expect(await screen.findByRole('button', { name: 'Save' })).toBeDisabled();
     fireEvent.click(screen.getByLabelText(/I know what/));
     expect(button('Save')).toBeEnabled();
     fireEvent.click(button('Back'));
     fireEvent.click(button('Review report'));
-    expect(button('Save')).toBeDisabled();
+    expect(await screen.findByRole('button', { name: 'Save' })).toBeDisabled();
     fireEvent.click(screen.getByLabelText(/I know what/));
     fireEvent.click(button('Save'));
     await waitFor(() => expect(api.saveLabReport).toHaveBeenCalledTimes(1));
@@ -1827,7 +2084,7 @@ describe('grouped lab reports', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Edit report' }));
     change('Result', '6.2');
     fireEvent.click(button('Review report'));
-    fireEvent.click(button('Save'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'changed or is unavailable'
     );
@@ -1888,7 +2145,7 @@ describe('grouped lab reports', () => {
     fireEvent.click(button('HbA1c'));
     change('Result', '5');
     fireEvent.click(button('Review report'));
-    fireEvent.click(button('Save'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
     await waitFor(() =>
       expect(api.saveLabReport.mock.calls[0]?.[1]).toBe('u1')
     );
@@ -1904,7 +2161,7 @@ describe('grouped lab reports', () => {
     fireEvent.click(button('HbA1c Custom'));
     change('Result', '7');
     fireEvent.click(button('Review report'));
-    fireEvent.click(button('Save'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
     await waitFor(() =>
       expect(
         api.saveLabReport.mock.calls[0]?.[0].body.results[0]

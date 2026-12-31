@@ -11,16 +11,29 @@ Your blood work in one place, each marker over time and against its range.
 | Control | What it does |
 | --- | --- |
 | **Add another measurement** | Adds a row to the same report. Use the trash button to remove a row. |
-| **Reference range and notes** | Enter the bounds printed on this report. **Use previous reference** copies an earlier range when the units match. Changing to an incompatible unit clears the bounds. |
-| **Review report** | Check the values, units and ranges. To keep repeated measurements, tick **I know what I'm doing. Keep repeated measurements.** |
-| **Back** or **Save** | Go back to correct a row or save the whole report. If the connection drops, **Retry** resends the same request. |
+| **Text result** | Enter a finding such as “Negative” instead of a number. |
+| **Report ranges** | Copy Optimal, Good and Fair from this report. Leave missing ranges blank. **Clear ranges** removes them. |
+| **Reference range and notes** | Record a separate reference interval and notes. When a result has no interval, **Sparky preset** or **Custom marker default** identifies the source of the displayed reference. |
+| **Use previous reference** | During manual entry, copy the last reference for this marker if the units match. Check it against your report. |
+| **Import data → From CSV** | On the web, download the template and choose one UTF-8 CSV or tab-separated file of up to 1 MB and 200 measurements. |
+| **Column mapping** | Check the detected header and sample cells. Choose six different columns and one collection. Inspect earlier rows, choose whether to treat name-only rows as headings, and confirm the selection. Only use a suggested timestamp if it matches the collection. |
+| **Check measurements** | Check the original cells, fix errors and verify units. Sparky does not convert values. |
+| **Change** | Search for another marker. Check the **Built-in** and **Custom** labels when two names are alike. |
+| **Remember this match** or **Forget the previous match** | Update future suggestions only when you save this report. |
+| **Skip row** or **Undo skip** | Exclude a CSV row or put it back before saving. |
+| **Review report** | Check included and skipped rows. Confirm repeated markers to keep both. Use **Back** to make corrections. |
+| **Save** or **Save anyway** | Save the report together. If a new report matches a saved report, **Save anyway** creates another copy. Use **Retry** if the connection drops. |
 | **By marker** or **By date** | See the latest result for each marker or all results from one day. Use the pencil to correct a standalone or imported result individually. |
 | **By report** | Open one collection, even if you had several on the same day. **Edit report** lets you add or remove measurements. Changing the shared date or lab replaces that field on every row, including earlier corrections. |
 | **Delete report** | Removes that report and all its measurements after confirmation. |
 
+**CSV columns.** The file stays in the browser. Sparky checks names and edited measurements on your server before you save. Use `Measurement,Unit,Optimal Range,Good Range,Fair Range,actual value`. Sparky checks the first 20 nonempty rows for headers and accepts common alternatives like Marker, Units and Result. Quote names containing commas. If asked, choose the decimal format for results and range limits. It also applies to corrections. A blank or dash means no range. Enter intervals like `40–70` or limits like `<90` and `≥40`.
+
+**Reading the bar.** The dot shows your result. Intervals can fit inside one another or be separate. Gaps are gray. No supplied intervals means no bar. Sparky displays the report’s ranges without setting them or interpreting the values.
+
 **On mobile or with an older server**, enter one result at a time. The unit and range can start from your last result or a built-in default. Check both against your report before pressing **Save**.
 
-**The chart** uses the unit of the newest numeric result with a recorded unit in the selected history. Results with a different or missing unit stay in the list. Sparky never converts units. If a custom marker and all its results have no unit, the chart shows those numbers together. Each result uses its own range first. If it has none, the marker's range applies when the units match, including for a unitless custom marker.
+**The web chart** uses the unit of the newest exact numeric result with a recorded unit in the selected history. Results with a different or missing unit stay in the list. Sparky never converts units. If a custom marker and all its results have no unit, the chart shows those numbers together. Each result uses its own range first. If it has none, the marker's range applies when the units match, including for a unitless custom marker.
 
 ### Fasting
 

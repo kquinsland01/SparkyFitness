@@ -1,5 +1,13 @@
+import { isDayString, type LabMarkerAliasLookup } from '@workspace/shared';
 import {
   LAB_MARKER_PRESETS,
+  labCsvMatcher,
+  readLabCsvFields,
+  canRememberLabName,
+  type LabCsvRow,
+  type parseLabCsv,
+  type LabAlias,
+  labAliasKey,
   parseLabRanges,
   sameLabRangeUnit,
   type LabRangeSnapshot,
@@ -22,6 +30,13 @@ export function rangeLabels(ranges?: LabRangeSnapshot | null) {
   };
 }
 export type ReportRow = {
+  csv?: LabCsvRow & {
+    match: ReturnType<ReturnType<typeof labCsvMatcher>>;
+    mapping?: 'remember' | 'forget';
+    checked?: boolean;
+    changed?: boolean;
+  };
+  skipped?: boolean;
   bands: ReturnType<typeof rangeLabels>;
   bandsUnit: string;
   key: string;
@@ -69,7 +84,11 @@ export function markerIdentity(choice: Choice, markers: LabMarker[] = []) {
       : 'new:' + marker.name.trim().toLowerCase();
 }
 
-function defaultUnit(pick: Choice, markers: LabMarker[], sex: LabSex | null) {
+export function defaultUnit(
+  pick: Choice,
+  markers: LabMarker[],
+  sex: LabSex | null
+) {
   const existing = markers.find((m) => m.id === markerIdentity(pick));
   if (existing) return existing.latest?.unit ?? existing.unit;
   const preset =
@@ -202,15 +221,44 @@ export function chooseReportMarker(
 export function prepareRow(row: ReportRow) {
   const { marker, saved } = row;
   if (!marker || row.changingMarker) return { error: 'marker' } as const;
+  const range = reportBounds(row);
+  if (row.csv) {
+    if (
+      !row.csv.checked &&
+      row.csv.issues.some((issue) => issue === 'columns' || issue === 'quotes')
+    )
+      return { error: 'columns' } as const;
+    if (!row.unit.trim() || row.unit.trim().length > 40)
+      return { error: 'unit' } as const;
+  }
+  const fields = row.csv
+    ? readLabCsvFields(
+        {
+          value: row.text ? '' : row.value,
+          bands: row.bands,
+          low: range.low,
+          high: range.high,
+        },
+        row.csv.decimal
+      )
+    : null;
+  if (fields?.ambiguousNumber) return { error: 'decimal' } as const;
   const numeric = row.text
     ? null
-    : exactLabValue(row.value, saved?.value_numeric);
+    : fields
+      ? fields.numeric
+      : exactLabValue(row.value, saved?.value_numeric);
   if (row.text ? !row.value.trim() : numeric === null)
     return { error: 'value' } as const;
-  const range = reportBounds(row);
   const reference = saved ?? row.referenceSource;
-  const low = exactRangeBound(range.low, reference?.ref_range_low);
-  const high = exactRangeBound(range.high, reference?.ref_range_high);
+  const low = exactRangeBound(
+    fields?.low ?? range.low,
+    reference?.ref_range_low
+  );
+  const high = exactRangeBound(
+    fields?.high ?? range.high,
+    reference?.ref_range_high
+  );
   if (
     !low.ok ||
     !high.ok ||
@@ -219,7 +267,7 @@ export function prepareRow(row: ReportRow) {
     return { error: 'range' } as const;
   let ranges: LabRangeSnapshot | null;
   try {
-    ranges = parseLabRanges(row.bandsUnit, row.bands);
+    ranges = parseLabRanges(row.bandsUnit, fields?.bands ?? row.bands);
   } catch {
     return { error: 'bands' } as const;
   }
@@ -235,6 +283,9 @@ export function prepareRow(row: ReportRow) {
     return { error: 'bands' } as const;
   return {
     result: {
+      ...(row.csv?.mapping
+        ? { mapping: { source_name: row.csv.name, action: row.csv.mapping } }
+        : {}),
       ...(ranges || saved?.ranges ? { ranges } : {}),
       ...(saved ? { id: saved.id } : {}),
       ...(marker.kind === 'builtin'
@@ -255,5 +306,107 @@ export function prepareRow(row: ReportRow) {
       ref_range_high: high.value,
       notes: row.notes.trim() || null,
     },
+  };
+}
+
+const months =
+  'january february march april may june july august september october november december'.split(
+    ' '
+  );
+export function csvCollectionTime({ layout }: ReturnType<typeof parseLabCsv>) {
+  // Only offer a time aligned with this collection. Ignore export labels
+  // and preserve wall-clock time even when the file includes a zone.
+  const column = layout.columns[5];
+  if (column == null || column < 0) return;
+  const candidates = layout.preamble.flatMap(({ cells }) => {
+    const label = cells[column]?.trim();
+    if (!label || cells.length !== layout.headers.length) return [];
+    if (
+      cells.some((cell) =>
+        /\b(?:export(?:ed)?|generated|printed|downloaded|updated|reported)\b/i.test(
+          cell
+        )
+      )
+    )
+      return [];
+    // Parse the calendar and clock independently. Local Date construction
+    // silently shifts a collection in a browser's daylight-saving gap.
+    const local = label.replace(
+      / (?:[A-Z]{3,5}|[+-](?:[01]\d|2[0-3]):?[0-5]\d)$/,
+      ''
+    );
+    const iso = /^(\d{4}-\d\d-\d\d)[ T]([01]\d|2[0-3]):([0-5]\d)$/.exec(local);
+    if (iso && isDayString(iso[1]!))
+      return [{ label, date: iso[1]!, time: iso[2] + ':' + iso[3] }];
+    const named =
+      /^([a-z]+) (\d{1,2}), (\d{4}), (0?[1-9]|1[012]):([0-5]\d) (am|pm)$/i.exec(
+        local
+      );
+    if (!named) return [];
+    const month =
+      months.findIndex(
+        (m) =>
+          named[1]!.toLowerCase() === m ||
+          named[1]!.toLowerCase() === m.slice(0, 3)
+      ) + 1;
+    const date = [
+      named[3],
+      String(month).padStart(2, '0'),
+      named[2]!.padStart(2, '0'),
+    ].join('-');
+    const hour =
+      (Number(named[4]) % 12) + (named[6]!.toLowerCase() === 'pm' ? 12 : 0);
+    if (month && isDayString(date))
+      return [
+        { label, date, time: String(hour).padStart(2, '0') + ':' + named[5] },
+      ];
+    return [];
+  });
+  return candidates.length === 1 ? candidates[0] : undefined;
+}
+
+export function csvDraft(
+  source: LabCsvRow[],
+  markers: LabMarker[],
+  labels: LabMarkerLabels,
+  aliases: LabAlias[],
+  merged: readonly LabMarkerAliasLookup[] = []
+): ReportRow[] {
+  const match = labCsvMatcher(markers, labels, aliases, merged);
+  return source.map((r) => {
+    const found = canRememberLabName(r)
+      ? match(r.name)
+      : { kind: 'unknown' as const };
+    return {
+      ...newRow(),
+      marker:
+        found.kind === 'exact' || found.kind === 'saved' ? found.target : null,
+      bands: r.source.bands,
+      bandsUnit: r.unit,
+      unit: r.unit,
+      value: r.source.value,
+      csv: { ...r, match: found },
+    };
+  });
+}
+
+export function conflictingMappings(rows: ReportRow[]) {
+  const targets = new Map<string, string>();
+  for (const { csv, marker, skipped } of rows) {
+    if (!csv?.mapping || !marker || skipped) continue;
+    const name = labAliasKey(csv.name);
+    const id = csv.mapping === 'forget' ? 'forget' : markerIdentity(marker);
+    if (targets.has(name) && targets.get(name) !== id) return true;
+    targets.set(name, id);
+  }
+  return false;
+}
+export function chooseCsvMarker(row: ReportRow, marker: Choice) {
+  return {
+    marker,
+    changingMarker: false,
+    csv: row.csv
+      ? { ...row.csv, changed: true, mapping: undefined }
+      : undefined,
   };
 }

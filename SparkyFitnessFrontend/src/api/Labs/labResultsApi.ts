@@ -7,6 +7,8 @@ import {
 } from '@workspace/shared';
 import type {
   CreateLabReportBody,
+  CreateLabCsvReportBody,
+  LabAlias,
   UpdateLabReportBody,
   LabReportSummary,
   LabReportDetail,
@@ -325,13 +327,16 @@ export const getLabReport = (
 export const saveLabReport = (
   request:
     | { id: string; body: UpdateLabReportBody }
-    | { id?: never; body: CreateLabReportBody },
+    | { id?: never; body: CreateLabReportBody }
+    | { id?: never; csv: true; body: CreateLabCsvReportBody },
   owner: string
 ): Promise<LabReportDetail> =>
   apiCall(
     request.id
       ? `/v2/lab-results/reports/${request.id}`
-      : '/v2/lab-results/reports',
+      : 'csv' in request
+        ? '/v2/lab-results/reports/csv'
+        : '/v2/lab-results/reports',
     {
       headers: forProfile(owner),
       suppressErrorToast: true,
@@ -355,4 +360,25 @@ export const deleteLabReport = (
     method: 'DELETE',
     suppressErrorToast: true,
     body: { revision },
+  });
+
+export const lookupLabAliases = (
+  owner: string,
+  names: string[]
+): Promise<LabAlias[]> =>
+  apiCall('/v2/lab-results/marker-aliases/lookup', {
+    method: 'POST',
+    suppressErrorToast: true,
+    headers: forProfile(owner),
+    body: { names },
+  });
+export const checkLabDuplicate = (
+  owner: string,
+  body: CreateLabReportBody
+): Promise<{ duplicate: boolean }> =>
+  apiCall('/v2/lab-results/reports/check-duplicate', {
+    method: 'POST',
+    suppressErrorToast: true,
+    headers: forProfile(owner),
+    body,
   });

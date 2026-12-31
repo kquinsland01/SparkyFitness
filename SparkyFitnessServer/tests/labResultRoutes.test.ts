@@ -19,6 +19,7 @@ import * as labRepo from '../models/labResultRepository.js';
 
 vi.mock('../models/labReportRepository.js', () => ({
   listLabReports: vi.fn(),
+  hasMatchingLabReport: vi.fn(),
   getLabReport: vi.fn(),
   deleteLabReport: vi.fn(),
   updateLabReport: vi.fn(),
@@ -653,6 +654,26 @@ describe('POST /api/v2/lab-results/reports', () => {
     results: [{ marker_key: 'hdl', value_numeric: 62, unit: 'mg/dL' }],
   };
 
+  it('scopes duplicate previews to the active profile without saving', async () => {
+    const preview = path + '/check-duplicate';
+    vi.mocked(reports.hasMatchingLabReport)
+      .mockClear()
+      .mockResolvedValueOnce(true);
+    await request(app)
+      .post(preview)
+      .send({ ...body, results: [] })
+      .expect(400);
+    await request(app)
+      .post(preview)
+      .send(body)
+      .expect(200, { duplicate: true });
+    expect(reports.hasMatchingLabReport).toHaveBeenCalledTimes(1);
+    expect(reports.hasMatchingLabReport).toHaveBeenCalledWith(
+      'test-user-id',
+      body,
+      'test-user-id'
+    );
+  });
   it('validates alias lookup and scopes it to the acting user', async () => {
     const lookup = '/api/v2/lab-results/marker-aliases/lookup';
     for (const names of [

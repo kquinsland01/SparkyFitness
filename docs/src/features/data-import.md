@@ -4,6 +4,8 @@
 
 Bring history in from another app. Seven tools sit in **Settings → Data Import**, eight while cycle tracking is on, each a row with an **Import** button.
 
+**Lab CSV files.** On the web, open [Lab results](/features/lab-results) and choose **Import data → From CSV**. The lab template groups measurements from one collection.
+
 1. Open **Settings → Data Management** and find the **Data Import** section.
 2. Press **Import** on the tool that matches your file.
 3. Upload the file, or paste the text and press **Parse Text**.
