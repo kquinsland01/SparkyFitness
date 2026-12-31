@@ -1,5 +1,14 @@
 import type { PoolClient } from 'pg';
-import { labReportOriginSchema } from '@workspace/shared';
+import {
+  rangeChange,
+  writeLabRanges,
+  type RangeWrite,
+} from './labRangeRepository.js';
+import {
+  labRangeSnapshotSchema,
+  sameLabRangeUnit,
+  labReportOriginSchema,
+} from '@workspace/shared';
 import {
   ReportMarkerChangedError,
   ReportMarkerNameTakenError,
@@ -76,6 +85,12 @@ function mapRowToResult(row: Record<string, unknown>): LabResultResponse {
     ...(typeof row.report_revision === 'number'
       ? { report_revision: Number(row.report_revision) }
       : {}),
+    ranges: row.current_ranges
+      ? labRangeSnapshotSchema.parse(row.current_ranges)
+      : null,
+    original_ranges: row.original_ranges
+      ? labRangeSnapshotSchema.parse(row.original_ranges)
+      : null,
     report_position: toNumberOrNull(row.report_position),
     report_created_at: row.report_created_at
       ? toIso(row.report_created_at)
@@ -371,8 +386,9 @@ export function deleteLabMarker(
 // Known collection times sort ahead of date-only entries. PostgreSQL now()
 // is constant inside a transaction, so repeated markers need a row position.
 const resultColumns =
-  'r.*, p.collected_time, p.created_at AS report_created_at, p.revision AS report_revision, p.origin AS report_origin';
+  'r.*, p.collected_time, p.created_at AS report_created_at, p.revision AS report_revision, p.origin AS report_origin, bands.current_ranges, bands.original_ranges';
 const resultFrom = `FROM lab_results r
+  LEFT JOIN lab_result_ranges bands ON bands.user_id=r.user_id AND bands.result_id=r.id
   LEFT JOIN lab_reports p ON p.id = r.report_id AND p.user_id = r.user_id`;
 const resultOrder = `r.entry_date DESC, p.collected_time DESC NULLS LAST,
   date_trunc('milliseconds', COALESCE(p.created_at,r.created_at)) DESC,
@@ -834,15 +850,20 @@ export async function updateLabResult(
     if (result.rows[0] && data.marker_key) {
       await dropKeyAlias(client, userId, data.marker_key);
     }
-    return result.rows[0]
-      ? mapRowToResult({
-          ...result.rows[0],
-          collected_time: row.collected_time,
-          report_created_at: row.report_created_at,
-          report_revision: row.report_revision,
-          report_origin: row.report_origin,
-        })
-      : null;
+    if (!result.rows[0]) return null;
+    const updated = mapRowToResult({
+      ...result.rows[0],
+      collected_time: row.collected_time,
+      report_created_at: row.report_created_at,
+      report_revision: row.report_revision,
+      report_origin: row.report_origin,
+      original_ranges: row.original_ranges,
+      current_ranges: row.ranges,
+    });
+    const writes = rangeChange(updated, undefined, row);
+    await writeLabRanges(client, userId, writes);
+    if (writes.length) updated.ranges = null;
+    return updated;
   });
 }
 
@@ -1119,6 +1140,7 @@ async function writeReport(
   }
   const report = mapRowToReport(inserted.rows[0]);
   const results: LabResultResponse[] = [];
+  const writes: RangeWrite[] = [];
   const aliases = await loadAliasLookups(client, userId);
   for (const { row, position, checkMarkerChoice } of orderedRows(
     data.results
@@ -1147,8 +1169,14 @@ async function writeReport(
       aliases
     );
     if (!saved) throw new UnknownLabMarkerError(position);
-    results[position] = saved;
+    writes.push(...rangeChange(saved, row.ranges));
+    results[position] = {
+      ...saved,
+      ranges: row.ranges ?? null,
+      original_ranges: row.ranges ?? null,
+    };
   }
+  await writeLabRanges(client, userId, writes);
   return { report, results, replayed: false };
 }
 
@@ -1596,11 +1624,19 @@ export async function mergeLabMarkers(
       return summary;
     }
 
-    const moved = await client.query<{ report_id: string | null }>(
+    const moved = await client.query<{
+      id: string;
+      report_id: string | null;
+      unit: string;
+      range_unit: string | null;
+    }>(
       `UPDATE lab_results
        SET marker_key = $4, custom_marker_id = $5::uuid,
            updated_by_user_id = $6, updated_at = NOW()
-       WHERE ${sourcePredicate} RETURNING report_id`,
+       WHERE ${sourcePredicate}
+       RETURNING id, report_id, unit,
+         (SELECT bands.current_ranges->>'unit' FROM lab_result_ranges bands
+          WHERE bands.user_id=$1 AND bands.result_id=lab_results.id) AS range_unit`,
       [
         userId,
         sourceKeys,
@@ -1609,6 +1645,24 @@ export async function mergeLabMarkers(
         target.custom_marker_id ?? null,
         actor,
       ]
+    );
+
+    // A unit equivalence can belong to the source marker alone (e.g. sodium).
+    // Keep the original report intact when its tiers no longer apply.
+    await writeLabRanges(
+      client,
+      userId,
+      moved.rows
+        .filter(
+          (row) =>
+            row.range_unit !== null &&
+            !sameLabRangeUnit(row.unit, row.range_unit, target.marker_key)
+        )
+        .map((row) => ({
+          result_id: row.id,
+          current_ranges: null,
+          original_ranges: null,
+        }))
     );
 
     // A merge can touch several rows of one report. Invalidate its editor once.

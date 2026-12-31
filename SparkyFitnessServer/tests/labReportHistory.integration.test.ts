@@ -7,6 +7,7 @@ import {
   clinicalImportExecuteRequestSchema,
   clinicalImportPreviewResponseSchema,
   labPlottedResults,
+  parseLabRanges,
   updateLabReportBodySchema,
   labReportSummarySchema,
   labReportDetailSchema,
@@ -1683,6 +1684,252 @@ describe.runIf(hasTestDatabase())('lab report history', () => {
     const history = await listLabResults(user, { limit: 10 });
     expect(labPlottedResults(history).map((r) => r.value_numeric)).toEqual([
       50, 61,
+    ]);
+  });
+
+  it('stores report-only snapshots, preserves the original through correction, restore, unit change and deletion', async () => {
+    const user = await owner();
+    const ranges = parseLabRanges('mg/dL', {
+      optimal: '80-100',
+      good: '60-100',
+      fair: '40-100',
+    });
+    const other = parseLabRanges('mg/dL', {
+      optimal: '-',
+      good: '50–100',
+      fair: '25–100',
+    });
+    const first = await createLabReport(user, {
+      ...body(),
+      results: [{ ...hdl, ranges }],
+    });
+    const second = await createLabReport(user, {
+      ...body(),
+      results: [{ ...hdl, ranges: other }],
+    });
+    const third = await createLabReport(user, { ...body(), results: [hdl] });
+    const row = first.results[0]!;
+    const id = row.id;
+    const edit = (revision: number, current: typeof ranges) =>
+      updateLabReport(user, first.report.id, {
+        revision,
+        results: [{ ...hdl, id, ranges: current }],
+      });
+    expect(row).toMatchObject({ ranges, original_ranges: ranges });
+    expect((await edit(1, other))?.results[0]).toMatchObject({
+      ranges: other,
+      original_ranges: ranges,
+    });
+    expect((await edit(2, ranges))?.results[0]).toMatchObject({
+      ranges,
+      original_ranges: ranges,
+    });
+    expect((await edit(3, null))?.results[0]).toMatchObject({
+      ranges: null,
+      original_ranges: ranges,
+    });
+    await edit(4, other);
+    expect(
+      await updateLabResult(user, second.results[0]!.id, { unit: 'mg/dl' })
+    ).toMatchObject({
+      ranges: other,
+      original_ranges: other,
+    });
+    expect(await updateLabResult(user, id, { unit: 'mmol/L' })).toMatchObject({
+      ranges: null,
+      original_ranges: ranges,
+    });
+    await expect(
+      updateLabReport(user, first.report.id, {
+        revision: 6,
+        results: [{ ...hdl, unit: 'mmol/L', id, ranges }],
+      })
+    ).rejects.toThrow('same unit');
+    expect((await getLabReport(user, first.report.id))?.report.revision).toBe(
+      6
+    );
+    expect(
+      (await getLabReport(user, second.report.id))?.results[0]?.ranges
+    ).toEqual(other);
+    expect(
+      (await getLabReport(user, third.report.id))?.results[0]?.ranges
+    ).toBeNull();
+    const count = async () =>
+      (
+        await db.query(
+          'SELECT result_id FROM lab_result_ranges WHERE user_id=$1',
+          [user]
+        )
+      ).rowCount;
+    expect(await count()).toBe(2);
+    await deleteLabReport(user, first.report.id, 6);
+    expect(await count()).toBe(1);
+    await expect(
+      db.query(
+        'INSERT INTO lab_result_ranges(user_id,result_id) VALUES($1,$2)',
+        [delegate, third.results[0]?.id]
+      )
+    ).rejects.toMatchObject({ code: '23503' });
+  });
+  it('rolls back the group if range persistence fails', async () => {
+    const user = await owner();
+    const key = randomUUID();
+    const ranges = parseLabRanges('mg/dL', {
+      optimal: '',
+      good: '<30',
+      fair: '<50',
+    });
+    if (!ranges) throw new Error('Missing ranges');
+    await expect(
+      createLabReport(user, {
+        ...body(),
+        client_request_id: key,
+        results: [hdl, { ...hdl, ranges: { ...ranges, version: 2 as 1 } }],
+      })
+    ).rejects.toMatchObject({ code: '23514' });
+    expect(await listLabReports(user, list)).toHaveLength(0);
+    expect(
+      (
+        await createLabReport(user, {
+          ...body(),
+          client_request_id: key,
+          results: [{ ...hdl, ranges }],
+        })
+      ).replayed
+    ).toBe(false);
+  });
+
+  it('checks both markers before carrying ranges through a move and a unit change', async () => {
+    const user = await owner();
+    const unit = 'mmol/L';
+    const ranges = parseLabRanges(unit, {
+      optimal: '-',
+      good: '1-3',
+      fair: '-',
+    });
+    const saved = await createLabReport(user, {
+      ...body(),
+      results: [{ marker_key: 'calcium', unit, value_numeric: 2, ranges }],
+    });
+    const moved = await updateLabResult(user, saved.results[0]!.id, {
+      marker_key: 'sodium',
+      unit: 'mEq/L',
+    });
+    expect(moved).toMatchObject({ ranges: null, original_ranges: ranges });
+  });
+
+  it('clears only incompatible current tiers on merge, never on preview', async () => {
+    const user = await owner();
+    const unit = 'mmol/L';
+    const ranges = parseLabRanges(unit, {
+      optimal: '-',
+      good: '135-145',
+      fair: '-',
+    });
+    const sodium = { marker_key: 'sodium', unit, value_numeric: 140, ranges };
+    const saved = await createLabReport(user, {
+      ...body(),
+      results: [
+        sodium,
+        sodium,
+        { custom_marker_name: 'Target', unit, value_numeric: 140 },
+      ],
+    });
+    const [first, second, target] = saved.results;
+    expect(
+      await updateLabResult(user, first!.id, { unit: 'mEq/L' })
+    ).toMatchObject({ ranges });
+    const merge = {
+      sources: [{ marker_key: 'sodium' }],
+      target: { custom_marker_id: target!.custom_marker_id! },
+    };
+    const read = async () =>
+      (await getLabReport(user, saved.report.id))!.results;
+    await mergeLabMarkers(user, { ...merge, dry_run: true });
+    expect((await read())[0]).toMatchObject({ id: first!.id, ranges });
+    await mergeLabMarkers(user, { ...merge, dry_run: false });
+    const rows = await read();
+    expect(rows[0]).toMatchObject({
+      id: first!.id,
+      ranges: null,
+      original_ranges: ranges,
+    });
+    expect(rows[1]).toMatchObject({
+      id: second!.id,
+      ranges,
+      original_ranges: ranges,
+    });
+  });
+
+  it('retains the supplied bands across an equivalent blood count unit spelling', async () => {
+    const user = await owner();
+    const unit = '10³/µL';
+    const ranges = parseLabRanges(unit, {
+      optimal: '',
+      good: '4-10',
+      fair: '',
+    });
+    const saved = await createLabReport(user, {
+      ...body(),
+      results: [{ marker_key: 'wbc', unit, value_numeric: 6, ranges }],
+    });
+    expect(
+      await updateLabResult(user, saved.results[0]!.id, { unit: '10^3/uL' })
+    ).toMatchObject({ ranges, original_ranges: ranges });
+    expect((await listLatestLabResults(user))[0]).toMatchObject({
+      latest_numeric_unit: '10^3/uL',
+      ranges,
+      original_ranges: ranges,
+    });
+  });
+
+  it('preserves omitted bands on legacy edits and distinguishes later additions from supplied originals', async () => {
+    const user = await owner();
+    const ranges = parseLabRanges(hdl.unit, {
+      optimal: '',
+      good: '0-30',
+      fair: '0-50',
+    });
+    const saved = await createLabReport(user, {
+      ...body(),
+      results: [{ ...hdl, ranges }, hdl],
+    });
+    const [a, b] = saved.results;
+    if (!a || !b) throw new Error('Expected a pair');
+    expect(
+      await updateLabResult(user, a.id, { notes: 'Revised' })
+    ).toMatchObject({ ranges, original_ranges: ranges });
+    const edit = {
+      revision: 2,
+      results: [
+        { ...hdl, id: a.id },
+        { ...hdl, id: b.id, ranges },
+      ],
+    };
+    await db.query(
+      `INSERT INTO family_access(owner_user_id,family_user_id,family_email,access_permissions,is_active,status)
+    VALUES($1,$2,$3,'{"can_view_reports":true}'::jsonb,true,'active')`,
+      [user, delegate, delegate + '@example.test']
+    );
+    expect(
+      (await getLabReport(user, saved.report.id, delegate))?.results[0]?.ranges
+    ).toEqual(ranges);
+    expect(
+      await updateLabReport(user, saved.report.id, edit, delegate)
+    ).toBeNull();
+    await db.query(
+      'UPDATE family_access SET access_permissions=\'{"can_manage_checkin":true}\'::jsonb WHERE owner_user_id=$1',
+      [user]
+    );
+    const changed = await updateLabReport(
+      user,
+      saved.report.id,
+      edit,
+      delegate
+    );
+    expect(changed?.results).toMatchObject([
+      { ranges, original_ranges: ranges },
+      { ranges, original_ranges: null },
     ]);
   });
 });

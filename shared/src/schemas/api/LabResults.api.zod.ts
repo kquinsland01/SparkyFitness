@@ -1,3 +1,7 @@
+import {
+  labRangeSnapshotSchema,
+  sameLabRangeUnit,
+} from '../../utils/labRanges.ts';
 import { z } from 'zod';
 import { labReportOriginSchema } from '../database/LabReports.zod.ts';
 import { LAB_MARKER_PRESETS } from '../../constants/labMarkers.ts';
@@ -129,8 +133,19 @@ const collectionTime = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 const groupedLabResultFields = resultFields
   .extend({ explicit_marker: z.boolean().optional() })
   .omit({ entry_date: true, lab_name: true, source: true })
-  .extend({ unit: unitSchema.optional() })
+  .extend({
+    unit: unitSchema.optional(),
+    ranges: labRangeSnapshotSchema.nullable().optional(),
+  })
   .strict()
+  .refine(
+    (row) =>
+      !row.ranges ||
+      (row.value_numeric != null &&
+        (row.unit === undefined ||
+          sameLabRangeUnit(row.unit, row.ranges.unit, row.marker_key))),
+    { path: ['ranges'], message: 'Ranges require a matching numeric result' }
+  )
   .refine(hasOneMarker, markerIssue)
   .refine(refRangeOrdered, refRangeOrderedIssue);
 const groupedLabResultSchema = groupedLabResultFields
@@ -146,6 +161,11 @@ const editedLabResultSchema = groupedLabResultFields
   .safeExtend({
     id: z.string().uuid().optional(),
   })
+  .refine(
+    (row) =>
+      row.id !== undefined || row.unit !== undefined || !row.ranges?.unit,
+    { path: ['unit'], message: 'Unit required for these ranges' }
+  )
   .refine(
     (row) =>
       row.id
@@ -204,6 +224,8 @@ export const updateLabResultBodySchema = z
 export type UpdateLabResultBody = z.infer<typeof updateLabResultBodySchema>;
 
 export const labResultResponseSchema = z.object({
+  ranges: labRangeSnapshotSchema.nullable().optional(),
+  original_ranges: labRangeSnapshotSchema.nullable().optional(),
   report_id: z.string().uuid().nullable().optional(),
   /** Only manual reports share a locked date and lab across their results. */
   report_origin: labReportOriginSchema.optional(),

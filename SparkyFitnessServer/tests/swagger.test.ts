@@ -346,3 +346,21 @@ describe('Swagger Documentation Validation', () => {
     expect(mismatches).toEqual([]);
   });
 });
+
+it('defines nullable lab ranges directly on the OpenAPI object type for writes and reads', () => {
+  const schemas = specs.components.schemas;
+  expect(schemas.NullableLabRangeSnapshot).toMatchObject({
+    type: 'object',
+    nullable: true,
+    properties: { unit: { type: 'string' } },
+  });
+  for (const field of [
+    schemas.LabResult.properties.ranges,
+    schemas.LabResult.properties.original_ranges,
+    schemas.CreateLabReportInput.properties.results.items.properties.ranges,
+  ]) {
+    expect(field).toEqual({
+      $ref: '#/components/schemas/NullableLabRangeSnapshot',
+    });
+  }
+});
