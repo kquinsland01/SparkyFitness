@@ -164,6 +164,8 @@ export const goalPresetsQueryKey = ['goalPresets'] as const;
 
 export const weeklyGoalPlansQueryKey = ['weeklyGoalPlans'] as const;
 
+export const goalsRangeRootQueryKey = ['goalsRange'] as const;
+
 export const goalsRangeQueryKey = (
   startDate: string,
   endDate: string,
@@ -780,3 +782,16 @@ export const yearInReviewQueryKey = (year: number) =>
 export const mealPlannerQueryKeyRoot = ['mealPlanner'] as const;
 export const mealPlannerQueryKey = (start: string, end: string) =>
   [...mealPlannerQueryKeyRoot, start, end] as const;
+
+export const hybridRaceLastAttemptQueryKeyRoot = [
+  'hybridRaceLastAttempt',
+] as const;
+export const hybridRaceLastAttemptQueryKey = (
+  partNames: readonly string[],
+  beforeSessionId: string | undefined
+) =>
+  [
+    ...hybridRaceLastAttemptQueryKeyRoot,
+    partNames,
+    beforeSessionId ?? null,
+  ] as const;
