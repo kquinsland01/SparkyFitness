@@ -239,11 +239,7 @@ const LabResultDialog = ({
     const rangeLow = exactRangeBound(range.low, origin.low);
     const rangeHigh = exactRangeBound(range.high, origin.high);
     const common = {
-      // Collection fields on a linked result belong to the whole report.
-      ...(!result?.report_id && {
-        entry_date: date,
-        lab_name: labName.trim() || null,
-      }),
+      entry_date: date,
       // Left out for a text-only result, so its text is kept.
       ...(textOnly ? {} : { value_numeric: numeric }),
       // A number typed for a result saved as text replaces that text.
@@ -251,13 +247,19 @@ const LabResultDialog = ({
       unit: unit.trim(),
       ref_range_low: rangeLow.ok ? rangeLow.value : null,
       ref_range_high: rangeHigh.ok ? rangeHigh.value : null,
+      lab_name: labName.trim() || null,
       notes: notes.trim() || null,
       fasting,
     };
 
     try {
       if (result) {
-        await saveResult.mutateAsync({ id: result.id, body: common });
+        // Collection fields on a linked result belong to the whole report.
+        const { entry_date: _date, lab_name: _lab, ...measurement } = common;
+        await saveResult.mutateAsync({
+          id: result.id,
+          body: result.report_id ? measurement : common,
+        });
       } else if (picked) {
         let body: CreateLabResultBody;
         if (picked.kind === 'builtin') {
