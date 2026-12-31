@@ -1,3 +1,4 @@
+import { HttpApiError } from '@/api/api';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import * as labApi from '@/api/Labs/labResultsApi';
@@ -9,6 +10,10 @@ jest.mock('react-i18next', () =>
   jest.requireActual('@/tests/mocks/reactI18next')
 );
 jest.mock('@/api/Labs/labResultsApi');
+const mockProfile = { activeUserId: 'u1', hasWritePermission: () => true };
+jest.mock('@/contexts/ActiveUserContext', () => ({
+  useActiveUser: () => mockProfile,
+}));
 jest.mock('@/hooks/useAuth', () => ({
   useAuth: () => ({ user: { id: 'u1' } }),
 }));
@@ -16,7 +21,7 @@ jest.mock('@/hooks/Settings/useProfile', () => ({
   useProfileQuery: () => ({ data: { gender: 'male' } }),
 }));
 jest.mock('@/contexts/PreferencesContext', () => ({
-  usePreferences: () => ({ timezone: 'UTC' }),
+  usePreferences: () => ({ timezone: 'UTC', timeFormat: 'HH:mm' }),
 }));
 jest.mock('@/hooks/use-toast', () => ({ toast: jest.fn() }));
 jest.mock('recharts', () => {
@@ -44,6 +49,7 @@ const renderPage = () => {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  api.listLabReports.mockRejectedValue(new HttpApiError('Older server', 404));
   api.listLabMarkerAliases.mockResolvedValue([]);
   api.listLabMarkerNames.mockResolvedValue([]);
   api.listLabMarkers.mockResolvedValue([customMarker()]);
@@ -237,10 +243,13 @@ describe('Labs page', () => {
     fireEvent.click(await screen.findByRole('button', { name: /HbA1c/ }));
 
     await waitFor(() =>
-      expect(api.listLabResults).toHaveBeenCalledWith({
-        markerKey: 'hba1c',
-        limit: 5000,
-      })
+      expect(api.listLabResults).toHaveBeenCalledWith(
+        {
+          markerKey: 'hba1c',
+          limit: 5000,
+        },
+        'u1'
+      )
     );
     expect(
       await screen.findByText('Reference range: 4 - 5.6 %')
@@ -356,7 +365,7 @@ describe('Labs page', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     await waitFor(() =>
-      expect(api.deleteBuiltinMarkerResults).toHaveBeenCalledWith('hba1c')
+      expect(api.deleteBuiltinMarkerResults).toHaveBeenCalledWith('hba1c', 'u1')
     );
 
     fireEvent.click(
@@ -369,7 +378,7 @@ describe('Labs page', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     await waitFor(() =>
-      expect(api.deleteLabMarker).toHaveBeenCalledWith(customMarker().id)
+      expect(api.deleteLabMarker).toHaveBeenCalledWith(customMarker().id, 'u1')
     );
   });
 
@@ -457,7 +466,9 @@ describe('Labs page', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
 
-    await waitFor(() => expect(api.deleteLabImports).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(api.deleteLabImports).toHaveBeenCalledWith('u1')
+    );
   });
 
   it('shows the load error, not an empty chart, when a history fails', async () => {
@@ -958,5 +969,306 @@ describe('Labs page', () => {
       ref_range_low: 20,
       ref_range_high: 42,
     });
+  });
+});
+
+describe('grouped lab reports', () => {
+  const id = '97c0b6ec-3a33-4384-bf39-a550e2c2a783';
+  const report = {
+    id,
+    user_id: 'u1',
+    revision: 3,
+    origin: 'manual' as const,
+    lab_name: 'Test Lab',
+    collected_on: '2026-02-01',
+    collected_time: '09:30',
+    created_at: '2026-02-02T10:00:00.000Z',
+  };
+  const detail = {
+    report,
+    results: [
+      result({
+        id: '97c0b6ec-3a33-4384-bf39-a550e2c2a784',
+        report_id: id,
+        lab_name: report.lab_name,
+        entry_date: report.collected_on,
+        collected_time: report.collected_time,
+      }),
+    ],
+  };
+  const button = (name: string) => screen.getByRole('button', { name });
+  const change = (label: string, value: string) =>
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  beforeEach(() => {
+    api.listLabReports.mockResolvedValue([
+      { ...report, result_count: 1, marker_ids: ['hba1c'] },
+    ]);
+    api.getLabReport.mockResolvedValue(detail);
+    api.saveLabReport.mockResolvedValue(detail);
+  });
+  const open = async () => {
+    renderPage();
+    await screen.findByRole('tab', { name: 'By report' });
+    fireEvent.click(button('Add lab result'));
+    fireEvent.click(button('HbA1c'));
+    change('Collection date', '2026-02-01');
+    fireEvent.change(document.querySelector('input[type=time]')!, {
+      target: { value: '09:30' },
+    });
+    change('Lab', 'Test Lab');
+    change('Result', '5.3');
+  };
+  it('warns at entry and review but preserves the entered value and unit on save', async () => {
+    await open();
+    const notice = /Previous unit: %.*mmol\/mol/;
+    expect(screen.queryByText(notice)).toBeNull();
+    change('Unit', 'mmol/mol');
+    expect(screen.getByText(notice)).toBeInTheDocument();
+    change('Unit', '%');
+    expect(screen.queryByText(notice)).toBeNull();
+    change('Unit', 'mmol/mol');
+    change('Result', '34');
+    fireEvent.click(button('Review report'));
+    await screen.findByRole('button', { name: 'Save' });
+    expect(screen.getByText(notice)).toBeInTheDocument();
+    fireEvent.click(button('Save'));
+    await waitFor(() => expect(api.saveLabReport).toHaveBeenCalledTimes(1));
+    expect(api.saveLabReport.mock.calls[0]?.[0].body.results[0]).toMatchObject({
+      unit: 'mmol/mol',
+      value_numeric: 34,
+    });
+  });
+  it('clears both copied bounds before entering one new bound on a different scale', async () => {
+    await open();
+    fireEvent.click(button('Use previous reference 4 - 5.6 %'));
+    change('Unit', 'mmol/mol');
+    expect(screen.getByLabelText('Low')).toHaveValue('');
+    expect(screen.getByLabelText('High')).toHaveValue('');
+    change('Low', '25');
+    fireEvent.click(button('Review report'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(api.saveLabReport).toHaveBeenCalledTimes(1));
+    expect(api.saveLabReport.mock.calls[0]?.[0].body.results[0]).toMatchObject({
+      ref_range_low: 25,
+      ref_range_high: null,
+    });
+  });
+  it('only copies a previous reference on request for the same unit', async () => {
+    await open();
+    expect(screen.getByLabelText('Low')).toHaveValue('');
+    change('Unit', 'mmol/mol');
+    expect(screen.queryByText(/Use previous reference/)).toBeNull();
+    change('Unit', '%');
+    fireEvent.click(button('Use previous reference 4 - 5.6 %'));
+    expect(screen.getByLabelText('High')).toHaveValue('5.6');
+    fireEvent.click(button('Review report'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(api.saveLabReport).toHaveBeenCalledTimes(1));
+    expect(api.saveLabReport.mock.calls[0]?.[0].body.results[0]).toMatchObject({
+      ref_range_low: 4,
+      ref_range_high: 5.6,
+    });
+  });
+  it('reviews one header with numeric and custom text results, and retries only the submitted snapshot', async () => {
+    api.saveLabReport.mockRejectedValueOnce(new Error('Lost response'));
+    await open();
+    fireEvent.click(button('Add another measurement'));
+    change('Search markers', 'Screening test');
+    fireEvent.click(button('Add "Screening test" as a new marker'));
+    fireEvent.click(screen.getAllByLabelText('Text result')[1]!);
+    fireEvent.change(screen.getAllByLabelText('Result')[1]!, {
+      target: { value: 'Negative' },
+    });
+    fireEvent.click(button('Review report'));
+    expect(api.saveLabReport).not.toHaveBeenCalled();
+    expect(
+      screen.getByText('Test Lab · 2026-02-01 · 09:30')
+    ).toBeInTheDocument();
+    fireEvent.click(button('Save'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(api.saveLabReport).toHaveBeenCalledTimes(2));
+    const [firstCall, second] = api.saveLabReport.mock.calls;
+    expect(firstCall?.[0]).toEqual(second?.[0]);
+    expect(firstCall?.[0].body).toMatchObject({
+      client_request_id: expect.any(String),
+      entry_date: '2026-02-01',
+      collected_time: '09:30',
+      lab_name: 'Test Lab',
+      results: [
+        { marker_key: 'hba1c', value_numeric: 5.3 },
+        { custom_marker_name: 'Screening test', value_text: 'Negative' },
+      ],
+    });
+    expect(api.createLabResult).not.toHaveBeenCalled();
+  });
+  it('requires an explicit choice to keep duplicates and resets that choice after editing', async () => {
+    await open();
+    fireEvent.click(button('Add another measurement'));
+    fireEvent.click(button('HbA1c'));
+    fireEvent.click(button('Review report'));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Correct or remove'
+    );
+    fireEvent.change(screen.getAllByLabelText('Result')[1]!, {
+      target: { value: '6.1' },
+    });
+    fireEvent.click(button('Review report'));
+    expect(button('Save')).toBeDisabled();
+    fireEvent.click(screen.getByLabelText(/I know what/));
+    expect(button('Save')).toBeEnabled();
+    fireEvent.click(button('Back'));
+    fireEvent.click(button('Review report'));
+    expect(button('Save')).toBeDisabled();
+    fireEvent.click(screen.getByLabelText(/I know what/));
+    fireEvent.click(button('Save'));
+    await waitFor(() => expect(api.saveLabReport).toHaveBeenCalledTimes(1));
+  });
+  it('binds unitless report bounds on blur, not on the first keystroke', async () => {
+    api.getLabReport.mockResolvedValueOnce({
+      ...detail,
+      results: [
+        {
+          ...detail.results[0]!,
+          unit: '',
+          ref_range_low: 20,
+          ref_range_high: 42,
+        },
+      ],
+    });
+    renderPage();
+    fireEvent.mouseDown(await screen.findByRole('tab', { name: 'By report' }));
+    fireEvent.click(screen.getByRole('button', { name: /Test Lab/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit report' }));
+    change('Unit', 'm');
+    change('Unit', 'mmol/mol');
+    fireEvent.blur(screen.getByLabelText('Unit'));
+    expect(screen.getByLabelText('Low')).toHaveValue('20');
+    expect(screen.getByLabelText('High')).toHaveValue('42');
+    change('Unit', '%');
+    expect(screen.getByLabelText('Low')).toHaveValue('');
+    expect(screen.getByLabelText('High')).toHaveValue('');
+    fireEvent.click(button('Review report'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(api.saveLabReport).toHaveBeenCalledTimes(1));
+    expect(api.saveLabReport.mock.calls[0]?.[0].body.results[0]).toMatchObject({
+      unit: '%',
+      ref_range_low: null,
+      ref_range_high: null,
+    });
+  });
+  it('opens the full report, retains row identities and does not retry a stale revision', async () => {
+    api.saveLabReport.mockRejectedValueOnce(new HttpApiError('Stale', 409));
+    renderPage();
+    fireEvent.mouseDown(await screen.findByRole('tab', { name: 'By report' }));
+    fireEvent.click(screen.getByRole('button', { name: /Test Lab/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit report' }));
+    change('Result', '6.2');
+    fireEvent.click(button('Review report'));
+    fireEvent.click(button('Save'));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'changed or is unavailable'
+    );
+    expect(button('Save')).toBeDisabled();
+    expect(api.saveLabReport.mock.calls[0]?.[0]).toMatchObject({
+      id,
+      body: {
+        revision: 3,
+        results: [{ id: detail.results[0]!.id, value_numeric: 6.2 }],
+      },
+    });
+  });
+  it('confirms deletion against the exact report revision and number of rows', async () => {
+    api.deleteLabReport.mockResolvedValue(undefined);
+    renderPage();
+    fireEvent.mouseDown(await screen.findByRole('tab', { name: 'By report' }));
+    fireEvent.click(screen.getByRole('button', { name: /Test Lab/ }));
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Delete report' })
+    );
+    expect(
+      screen.getByText(/Delete Test Lab.*09:30.*1 measurement/)
+    ).toBeInTheDocument();
+    fireEvent.click(button('Confirm'));
+    await waitFor(() =>
+      expect(api.deleteLabReport.mock.calls[0]?.[0]).toEqual({
+        id,
+        revision: 3,
+      })
+    );
+  });
+
+  it('does not open the standalone editor for a linked row if loading reports fails', async () => {
+    api.listLabReports.mockRejectedValue(new HttpApiError('failed', 500));
+    api.listLabResults.mockResolvedValue(detail.results);
+    renderPage();
+    await screen.findByText('Could not load reports. Retry');
+    fireEvent.click(await screen.findByRole('button', { name: /HbA1c/ }));
+    await screen.findByRole('button', { name: 'Delete result' });
+    expect(
+      screen.queryByRole('button', { name: 'Edit' })
+    ).not.toBeInTheDocument();
+    expect(api.updateLabResult).not.toHaveBeenCalled();
+  });
+  it('refreshes stale history, pins requests to the draft owner and never silently falls back after a 500', async () => {
+    api.listLabReports.mockRejectedValueOnce(
+      new HttpApiError('Server error', 500)
+    );
+    renderPage();
+    fireEvent.click(
+      await screen.findByRole('button', {
+        name: 'Could not load reports. Retry',
+      })
+    );
+    await screen.findByRole('tab', { name: 'By report' });
+    expect(api.listLabReports).toHaveBeenCalledWith(0, 21, 'u1');
+    fireEvent.click(button('Add lab result'));
+    fireEvent.click(button('HbA1c'));
+    change('Result', '5');
+    fireEvent.click(button('Review report'));
+    fireEvent.click(button('Save'));
+    await waitFor(() =>
+      expect(api.saveLabReport.mock.calls[0]?.[1]).toBe('u1')
+    );
+    expect(api.createLabResult).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes identically named catalog and custom markers', async () => {
+    api.listLabMarkers.mockResolvedValue([customMarker({ name: 'HbA1c' })]);
+    renderPage();
+    await screen.findByRole('tab', { name: 'By report' });
+    fireEvent.click(button('Add lab result'));
+    expect(button('HbA1c Built-in')).toBeInTheDocument();
+    fireEvent.click(button('HbA1c Custom'));
+    change('Result', '7');
+    fireEvent.click(button('Review report'));
+    fireEvent.click(button('Save'));
+    await waitFor(() =>
+      expect(
+        api.saveLabReport.mock.calls[0]?.[0].body.results[0]
+      ).toMatchObject({ custom_marker_id: customMarker().id })
+    );
+  });
+
+  it('offers report details without mutation controls to a read-only delegate', async () => {
+    mockProfile.hasWritePermission = () => false;
+    try {
+      renderPage();
+      fireEvent.mouseDown(
+        await screen.findByRole('tab', { name: 'By report' })
+      );
+      expect(
+        screen.queryByRole('button', { name: 'Add lab result' })
+      ).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: /Test Lab/ }));
+      await screen.findByRole('dialog');
+      expect(
+        screen.queryByRole('button', { name: 'Edit report' })
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: 'Delete report' })
+      ).not.toBeInTheDocument();
+    } finally {
+      mockProfile.hasWritePermission = () => true;
+    }
   });
 });

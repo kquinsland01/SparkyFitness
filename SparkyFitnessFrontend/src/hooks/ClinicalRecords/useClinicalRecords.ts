@@ -37,16 +37,21 @@ export const invalidateClinicalRecords = (queryClient: QueryClient) => {
   queryClient.invalidateQueries({ queryKey: dailyProgressKeys.all });
 };
 
-export const usePreviewClinicalRecords = () =>
+export const usePreviewClinicalRecords = (owner?: string) =>
   useMutation({
-    mutationFn: (file: File) => previewClinicalRecords(file),
+    mutationFn: (file: File) =>
+      owner
+        ? previewClinicalRecords(file, owner)
+        : previewClinicalRecords(file),
   });
 
-export const useExecuteClinicalImport = () => {
+export const useExecuteClinicalImport = (owner?: string) => {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (payload: ClinicalImportExecuteRequest) =>
-      executeClinicalImport(payload),
+      owner
+        ? executeClinicalImport(payload, owner)
+        : executeClinicalImport(payload),
     onSuccess: (result) => {
       if (
         result.vitalsImported > 0 ||

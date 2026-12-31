@@ -213,6 +213,7 @@ describe('ClinicalRecordImportDialog', () => {
       <ClinicalRecordImportDialog
         open={true}
         onOpenChange={onOpenChange}
+        owner="reviewed"
         onImportComplete={onImportComplete}
       />
     );
@@ -231,12 +232,16 @@ describe('ClinicalRecordImportDialog', () => {
     fireEvent.click(screen.getByText(/Import 2 Records/i));
 
     await waitFor(() => {
-      expect(api.executeClinicalImport).toHaveBeenCalledWith({
-        clientRequestId: expect.any(String),
-        vitals: previewData.vitals,
-        labs: previewData.labs,
-        immunizations: [],
-      });
+      expect(api.previewClinicalRecords).toHaveBeenCalledWith(file, 'reviewed');
+      expect(api.executeClinicalImport).toHaveBeenCalledWith(
+        {
+          clientRequestId: expect.any(String),
+          vitals: previewData.vitals,
+          labs: previewData.labs,
+          immunizations: [],
+        },
+        'reviewed'
+      );
       expect(onImportComplete).toHaveBeenCalled();
       expect(onOpenChange).toHaveBeenCalledWith(false);
     });

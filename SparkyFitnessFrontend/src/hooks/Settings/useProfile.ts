@@ -9,10 +9,16 @@ import {
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 
 import i18n from 'i18next';
-export const useProfileQuery = (userId?: string) => {
+export const useProfileQuery = (
+  userId?: string,
+  options?: { pinOwner: boolean }
+) => {
   return useQuery({
-    queryKey: userKeys.profile(userId!),
-    queryFn: getProfileData,
+    queryKey: options?.pinOwner
+      ? [...userKeys.profile(userId!), 'pinned']
+      : userKeys.profile(userId!),
+    queryFn: () =>
+      options?.pinOwner ? getProfileData(userId) : getProfileData(),
     enabled: !!userId,
     meta: {
       errorMessage: i18n.t(

@@ -69,6 +69,33 @@ describe.runIf(hasTestDatabase())('lab report history', () => {
   });
   const list = { offset: 0, limit: 10 };
 
+  it('keeps a deliberately recreated custom marker separate from a previous merge', async () => {
+    const user = await owner();
+    const custom = {
+      custom_marker_name: 'Reclaimed',
+      unit: 'mg/dL',
+      value_numeric: 7,
+    };
+    const save = (explicit_marker: boolean) =>
+      createLabReport(user, {
+        ...body(),
+        results: [{ ...custom, explicit_marker }],
+      });
+    const first = (await save(true)).results[0]!.custom_marker_id!;
+    await mergeLabMarkers(user, {
+      target: { marker_key: 'hdl' },
+      sources: [{ custom_marker_id: first }],
+      dry_run: false,
+    });
+    expect((await save(false)).results[0]?.marker_key).toBe('hdl');
+    const recreated = (await save(true)).results[0]!;
+    expect(recreated.custom_marker_id).toBeTruthy();
+    expect(recreated.custom_marker_id).not.toBe(first);
+    expect((await save(false)).results[0]?.custom_marker_id).toBe(
+      recreated.custom_marker_id
+    );
+  });
+
   it('retires only keyed empty reports, removes unkeyed empty reports and keeps live reports on upgrade', async () => {
     const user = await owner();
     const input = body();

@@ -570,6 +570,8 @@ export async function insertResult(
       },
       actor
     );
+    if (data.explicit_marker)
+      await dropNameAlias(client, userId, data.custom_marker_name);
   }
   const result = await client.query(
     `INSERT INTO lab_results (

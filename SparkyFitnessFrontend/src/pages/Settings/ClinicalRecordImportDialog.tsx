@@ -47,6 +47,7 @@ async function labFileIdFor(file: File) {
 }
 
 interface ClinicalRecordImportDialogProps {
+  owner?: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onImportComplete?: () => void;
@@ -54,6 +55,7 @@ interface ClinicalRecordImportDialogProps {
 
 const ClinicalRecordImportDialog = ({
   open,
+  owner,
   onOpenChange,
   onImportComplete,
 }: ClinicalRecordImportDialogProps) => {
@@ -77,8 +79,8 @@ const ClinicalRecordImportDialog = ({
   const [labFileId, setLabFileId] = useState<string>();
   const [clientRequestId, setClientRequestId] = useState<string>('');
 
-  const previewMutation = usePreviewClinicalRecords();
-  const importMutation = useExecuteClinicalImport();
+  const previewMutation = usePreviewClinicalRecords(owner);
+  const importMutation = useExecuteClinicalImport(owner);
 
   const [loading, setLoading] = useState(false);
   const importing = importMutation.isPending;

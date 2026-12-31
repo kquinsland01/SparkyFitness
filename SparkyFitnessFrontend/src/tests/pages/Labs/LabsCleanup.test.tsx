@@ -15,6 +15,9 @@ jest.mock('react-i18next', () =>
   jest.requireActual('@/tests/mocks/reactI18next')
 );
 jest.mock('@/api/Labs/labResultsApi');
+jest.mock('@/contexts/ActiveUserContext', () => ({
+  useActiveUser: () => ({ activeUserId: 'u1', hasWritePermission: () => true }),
+}));
 jest.mock('@/hooks/useAuth', () => ({
   useAuth: () => ({ user: { id: 'u1' } }),
 }));
@@ -93,6 +96,7 @@ beforeEach(() => {
   api.listLabMarkers.mockResolvedValue([
     customMarker({ id: OLD_ID, name: 'F CHOLESTEROL, TOTAL', unit: 'mg/dL' }),
   ]);
+  api.listLabReports.mockResolvedValue([]);
   api.listLatestLabResults.mockResolvedValue([
     result({
       id: 'tc',
@@ -177,9 +181,13 @@ describe('Labs clean-up (#4045)', () => {
     fireEvent.change(field, { target: { value: 'Cholesterol' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() =>
-      expect(api.updateLabMarker).toHaveBeenLastCalledWith(OLD_ID, {
-        name: 'Cholesterol',
-      })
+      expect(api.updateLabMarker).toHaveBeenLastCalledWith(
+        OLD_ID,
+        {
+          name: 'Cholesterol',
+        },
+        'u1'
+      )
     );
   });
 
@@ -217,19 +225,25 @@ describe('Labs clean-up (#4045)', () => {
     expect(
       await screen.findByText('1 result will move to Total Cholesterol.')
     ).toBeInTheDocument();
-    expect(api.mergeLabMarkers).toHaveBeenLastCalledWith({
-      target: { marker_key: 'total_cholesterol' },
-      sources: [{ custom_marker_id: OLD_ID }],
-      dry_run: true,
-    });
+    expect(api.mergeLabMarkers).toHaveBeenLastCalledWith(
+      {
+        target: { marker_key: 'total_cholesterol' },
+        sources: [{ custom_marker_id: OLD_ID }],
+        dry_run: true,
+      },
+      'u1'
+    );
 
     fireEvent.click(screen.getByRole('button', { name: 'Merge' }));
     await waitFor(() =>
-      expect(api.mergeLabMarkers).toHaveBeenLastCalledWith({
-        target: { marker_key: 'total_cholesterol' },
-        sources: [{ custom_marker_id: OLD_ID }],
-        dry_run: false,
-      })
+      expect(api.mergeLabMarkers).toHaveBeenLastCalledWith(
+        {
+          target: { marker_key: 'total_cholesterol' },
+          sources: [{ custom_marker_id: OLD_ID }],
+          dry_run: false,
+        },
+        'u1'
+      )
     );
   });
 
@@ -257,7 +271,8 @@ describe('Labs clean-up (#4045)', () => {
     await waitFor(() =>
       expect(api.updateLabResult).toHaveBeenCalledWith(
         'n',
-        expect.objectContaining({ fasting: true })
+        expect.objectContaining({ fasting: true }),
+        'u1'
       )
     );
   });
@@ -292,7 +307,8 @@ describe('Labs clean-up (#4045)', () => {
     await waitFor(() =>
       expect(api.setLabMarkerName).toHaveBeenCalledWith(
         'total_cholesterol',
-        'TC'
+        'TC',
+        'u1'
       )
     );
 
@@ -303,7 +319,10 @@ describe('Labs clean-up (#4045)', () => {
       screen.getByRole('button', { name: 'Use "Total Cholesterol"' })
     );
     await waitFor(() =>
-      expect(api.deleteLabMarkerName).toHaveBeenCalledWith('total_cholesterol')
+      expect(api.deleteLabMarkerName).toHaveBeenCalledWith(
+        'total_cholesterol',
+        'u1'
+      )
     );
   });
 
@@ -331,9 +350,13 @@ describe('Labs clean-up (#4045)', () => {
     fireEvent.click(within(options).getByText('LDL Cholesterol'));
     fireEvent.click(screen.getByRole('button', { name: 'Move' }));
     await waitFor(() =>
-      expect(api.moveLabResult).toHaveBeenCalledWith('misfiled', {
-        marker_key: 'ldl',
-      })
+      expect(api.moveLabResult).toHaveBeenCalledWith(
+        'misfiled',
+        {
+          marker_key: 'ldl',
+        },
+        'u1'
+      )
     );
   });
 });

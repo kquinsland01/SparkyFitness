@@ -39,6 +39,7 @@ import { LabUnitNotice } from './LabUnitNotice';
 import { LabFastingControl } from './LabFastingControl';
 
 interface LabResultDialogProps {
+  owner: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /** All markers, to pick from and to prefill a unit and range. */
@@ -57,6 +58,7 @@ const text = (value: number | null | undefined) =>
   value == null ? '' : labNumber(value);
 
 const LabResultDialog = ({
+  owner,
   open,
   onOpenChange,
   markers,
@@ -67,9 +69,9 @@ const LabResultDialog = ({
 }: LabResultDialogProps) => {
   const { t } = useTranslation();
   const { timezone } = usePreferences();
-  const saveResult = useSaveLabResult();
-  const aliases = useLabMarkerAliases();
-  const names = useLabMarkerNames();
+  const saveResult = useSaveLabResult(owner);
+  const aliases = useLabMarkerAliases(owner);
+  const names = useLabMarkerNames(owner);
 
   // The unit and range a new result starts from: the marker's latest result,
   // else the preset's (the profile's sex picks the range), else the marker's.
@@ -376,6 +378,7 @@ const LabResultDialog = ({
                 </div>
                 <div className="space-y-1">
                   <Label htmlFor="lab-value">{t('labs.value', 'Result')}</Label>
+                  {result?.value_text && <span>{result.value_text}</span>}
                   <Input
                     id="lab-value"
                     inputMode="decimal"

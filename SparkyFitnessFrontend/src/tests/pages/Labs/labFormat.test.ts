@@ -1,6 +1,10 @@
+import { savedRow, prepareRow } from '@/pages/Labs/labReportDraft';
+import type { LabResultResponse } from '@workspace/shared';
+import { formatLabTime } from '@/pages/Labs/labFormat';
 import { parseLabValue } from '@workspace/shared';
 import {
   formatLabRange,
+  labResultText,
   formatLabValue,
   labNumber,
 } from '@/pages/Labs/labFormat';
@@ -36,4 +40,26 @@ describe('labFormat', () => {
     const file = new File(['hello'], 'a.txt', { type: 'text/plain' });
     expect(await readFileAsBase64(file)).toBe('aGVsbG8=');
   });
+});
+
+it('formats the collection clock without shifting it to another zone', () => {
+  expect(formatLabTime('18:30', 'h:mm A')).toBe('6:30 PM');
+  expect(formatLabTime('18:30', 'HH:mm')).toBe('18:30');
+  expect(formatLabTime(null, 'HH:mm')).toBe('');
+});
+
+it('keeps printed bounds when filling the first unit and reviews qualifiers before numbers', () => {
+  const saved = {
+    id: 'result',
+    marker_key: 'glucose',
+    unit: '',
+    value_text: '<',
+    value_numeric: 2,
+    ref_range_low: 1,
+    ref_range_high: 5,
+  } as LabResultResponse;
+  const row = savedRow(saved, [], {});
+  const { result } = prepareRow({ ...row, unit: 'mg/dL' });
+  expect(result).toMatchObject({ ref_range_low: 1, ref_range_high: 5 });
+  expect(labResultText(result!)).toBe('< 2 mg/dL');
 });

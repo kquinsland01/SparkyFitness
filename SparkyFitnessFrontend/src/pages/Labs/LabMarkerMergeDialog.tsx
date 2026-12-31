@@ -28,6 +28,7 @@ import { toast } from '@/hooks/use-toast';
 import { useMergeLabMarkers } from '@/hooks/Labs/useLabResults';
 
 interface LabMarkerMergeDialogProps {
+  owner: string;
   markers: LabMarker[];
   /** A marker to start with as one of the markers merged away. */
   initialSource?: LabMarker | null;
@@ -41,13 +42,14 @@ interface LabMarkerMergeDialogProps {
  * kept one. A preview shows what will move before anything changes.
  */
 const LabMarkerMergeDialog = ({
+  owner,
   markers,
   initialSource,
   onOpenChange,
   onMerged,
 }: LabMarkerMergeDialogProps) => {
   const { t } = useTranslation();
-  const merge = useMergeLabMarkers();
+  const merge = useMergeLabMarkers(owner);
   const [targetId, setTargetId] = useState<string>('');
   const [sourceIds, setSourceIds] = useState<string[]>(
     initialSource ? [initialSource.id] : []

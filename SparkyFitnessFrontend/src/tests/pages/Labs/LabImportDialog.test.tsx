@@ -74,6 +74,7 @@ const renderDialog = (
   const markers = buildLabMarkers([], latest, {}, null);
   render(
     <LabImportDialog
+      owner="u1"
       open
       onOpenChange={onOpenChange}
       markers={markers}
@@ -112,7 +113,8 @@ describe('LabImportDialog', () => {
     ).toBeInTheDocument();
     expect(api.scanLabReport).toHaveBeenCalledWith(
       expect.any(String),
-      'application/pdf'
+      'application/pdf',
+      'u1'
     );
     expect(
       screen.getByText(
@@ -315,7 +317,8 @@ describe('LabImportDialog', () => {
     // base64 of "second"
     expect(api.scanLabReport).toHaveBeenCalledWith(
       'c2Vjb25k',
-      'application/pdf'
+      'application/pdf',
+      'u1'
     );
     jest.restoreAllMocks();
   });
@@ -554,7 +557,8 @@ describe('LabImportDialog', () => {
     await waitFor(() =>
       expect(api.scanLabReport).toHaveBeenCalledWith(
         expect.any(String),
-        'image/png'
+        'image/png',
+        'u1'
       )
     );
   });
@@ -590,6 +594,7 @@ describe('LabImportDialog', () => {
     const { Wrapper } = wrapper();
     const dialog = (markers: ReturnType<typeof buildLabMarkers>) => (
       <LabImportDialog
+        owner="u1"
         open
         onOpenChange={jest.fn()}
         markers={markers}

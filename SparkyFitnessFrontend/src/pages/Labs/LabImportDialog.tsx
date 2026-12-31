@@ -53,6 +53,7 @@ const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 interface LabImportDialogProps {
+  owner: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   markers: LabMarker[];
@@ -61,6 +62,7 @@ interface LabImportDialogProps {
 }
 
 const LabImportDialog = ({
+  owner,
   open,
   onOpenChange,
   markers,
@@ -69,8 +71,8 @@ const LabImportDialog = ({
 }: LabImportDialogProps) => {
   const { t } = useTranslation();
   const { timezone } = usePreferences();
-  const scan = useScanLabReport();
-  const importReport = useImportLabReport();
+  const scan = useScanLabReport(owner);
+  const importReport = useImportLabReport(owner);
   const fileInput = useRef<HTMLInputElement>(null);
   // Each picked file gets a number; a read or scan that finishes after a newer
   // pick (or a reset) is ignored, so its rows never replace the newer report's.
@@ -81,8 +83,8 @@ const LabImportDialog = ({
   const [edits, setEdits] = useState<Record<string, LabImportEdit>>({});
   // Keep the opening scale even if a refetch changes the live preview.
   const [editing, setEditing] = useState<LabImportRow | null>(null);
-  const aliases = useLabMarkerAliases();
-  const markerNames = useLabMarkerNames();
+  const aliases = useLabMarkerAliases(owner);
+  const markerNames = useLabMarkerNames(owner);
   const aliasLookups = useMemo(
     () => labImportAliases(aliases.data, markerNames.data, aliases.isSuccess),
     [aliases.isSuccess, aliases.data, markerNames.data]

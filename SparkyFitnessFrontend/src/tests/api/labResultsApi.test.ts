@@ -1,4 +1,15 @@
-import { scanLabReport } from '@/api/Labs/labResultsApi';
+import {
+  previewClinicalRecords,
+  executeClinicalImport,
+} from '@/api/ClinicalRecords/clinicalRecordsApi';
+import { getProfileData } from '@/api/Settings/profileService';
+import {
+  scanLabReport,
+  deleteLabImports,
+  deleteBuiltinMarkerResults,
+  deleteLabResult,
+  deleteLabMarker,
+} from '@/api/Labs/labResultsApi';
 import { HttpApiError, apiCall } from '@/api/api';
 
 jest.mock('@/api/api', () => {
@@ -28,7 +39,7 @@ it('polls the job until the report is done', async () => {
     .mockResolvedValueOnce({ job_id: JOB })
     .mockResolvedValueOnce({ status: 'running' })
     .mockResolvedValueOnce({ status: 'done', report });
-  const promise = scanLabReport('doc', 'application/pdf');
+  const promise = scanLabReport('doc', 'application/pdf', 'owner');
   await jest.advanceTimersByTimeAsync(20_000);
   await expect(promise).resolves.toEqual({ report });
 });
@@ -39,7 +50,7 @@ it('throws the failure with its status', async () => {
     http_status: 504,
     error: 'The AI provider timed out.',
   });
-  const promise = scanLabReport('doc', 'application/pdf');
+  const promise = scanLabReport('doc', 'application/pdf', 'owner');
   const assertion = expect(promise).rejects.toMatchObject({
     status: 504,
     message: 'The AI provider timed out.',
@@ -52,7 +63,9 @@ it('falls back to the single request on a server without job routes', async () =
   mockApiCall
     .mockRejectedValueOnce(new HttpApiError('nope', 404))
     .mockResolvedValueOnce({ report });
-  await expect(scanLabReport('doc', 'application/pdf')).resolves.toEqual({
+  await expect(
+    scanLabReport('doc', 'application/pdf', 'owner')
+  ).resolves.toEqual({
     report,
   });
   expect(mockApiCall.mock.calls[1]![0]).toBe('/v2/lab-reports/scan');
@@ -63,7 +76,7 @@ it('asks again after a proxy error while the job runs, without starting a second
     .mockResolvedValueOnce({ job_id: JOB })
     .mockRejectedValueOnce(new HttpApiError('bad gateway', 502))
     .mockResolvedValueOnce({ status: 'done', report });
-  const promise = scanLabReport('doc', 'application/pdf');
+  const promise = scanLabReport('doc', 'application/pdf', 'owner');
   await jest.advanceTimersByTimeAsync(30_000);
   await expect(promise).resolves.toEqual({ report });
   const starts = mockApiCall.mock.calls.filter(
@@ -76,7 +89,7 @@ it('stops on an error that will not pass', async () => {
   mockApiCall
     .mockResolvedValueOnce({ job_id: JOB })
     .mockRejectedValueOnce(new HttpApiError('gone', 404));
-  const promise = scanLabReport('doc', 'application/pdf');
+  const promise = scanLabReport('doc', 'application/pdf', 'owner');
   const assertion = expect(promise).rejects.toMatchObject({ status: 404 });
   await jest.advanceTimersByTimeAsync(20_000);
   await assertion;
@@ -92,8 +105,35 @@ it('gives up at the deadline and aborts the request still waiting', async () => 
         );
       })
   );
-  const promise = scanLabReport('doc', 'application/pdf');
+  const promise = scanLabReport('doc', 'application/pdf', 'owner');
   const assertion = expect(promise).rejects.toMatchObject({ status: 504 });
   await jest.advanceTimersByTimeAsync(36 * 60_000);
   await assertion;
+});
+
+it('pins single and bulk deletion to the owner on screen', async () => {
+  await deleteLabImports('owner');
+  await deleteBuiltinMarkerResults('hdl', 'owner');
+  await deleteLabResult('result', 'owner');
+  await deleteLabMarker('custom', 'owner');
+  expect(mockApiCall).toHaveBeenCalledTimes(4);
+  for (const [, options] of mockApiCall.mock.calls)
+    expect(options.headers).toEqual({ 'x-on-behalf-of-user-id': 'owner' });
+});
+
+it('keeps reference presets and both clinical import steps on the profile being reviewed', async () => {
+  mockApiCall.mockResolvedValueOnce({ id: 'owner' });
+  await getProfileData('owner');
+  await previewClinicalRecords(new File([], 'report.xml'), 'owner');
+  await executeClinicalImport({ labs: [] }, 'owner');
+  expect(mockApiCall.mock.calls.map(([, opts]) => opts.headers)).toEqual(
+    Array(3).fill({ 'x-on-behalf-of-user-id': 'owner' })
+  );
+});
+
+it('rejects a different active profile before using its reference defaults', async () => {
+  mockApiCall.mockResolvedValueOnce({ id: 'other', gender: 'male' });
+  await expect(getProfileData('owner')).rejects.toThrow(
+    'active profile changed'
+  );
 });
