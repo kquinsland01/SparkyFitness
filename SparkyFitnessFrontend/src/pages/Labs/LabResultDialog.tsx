@@ -225,7 +225,7 @@ const LabResultDialog = ({
       setError(t('labs.dateInvalid', 'Enter the date of the test.'));
       return;
     }
-    if (date > todayInZone(timezone)) {
+    if (!result?.report_id && date > todayInZone(timezone)) {
       setError(t('labs.dateFuture', 'The test date cannot be in the future.'));
       return;
     }
@@ -239,7 +239,11 @@ const LabResultDialog = ({
     const rangeLow = exactRangeBound(range.low, origin.low);
     const rangeHigh = exactRangeBound(range.high, origin.high);
     const common = {
-      entry_date: date,
+      // Collection fields on a linked result belong to the whole report.
+      ...(!result?.report_id && {
+        entry_date: date,
+        lab_name: labName.trim() || null,
+      }),
       // Left out for a text-only result, so its text is kept.
       ...(textOnly ? {} : { value_numeric: numeric }),
       // A number typed for a result saved as text replaces that text.
@@ -247,7 +251,6 @@ const LabResultDialog = ({
       unit: unit.trim(),
       ref_range_low: rangeLow.ok ? rangeLow.value : null,
       ref_range_high: rangeHigh.ok ? rangeHigh.value : null,
-      lab_name: labName.trim() || null,
       notes: notes.trim() || null,
       fasting,
     };
@@ -328,6 +331,7 @@ const LabResultDialog = ({
                   </Label>
                   <Input
                     id="lab-date"
+                    readOnly={!!result?.report_id}
                     type="date"
                     value={date}
                     onChange={(e) => setDate(e.target.value)}
@@ -354,6 +358,7 @@ const LabResultDialog = ({
                   <Label htmlFor="lab-lab">{t('labs.labName', 'Lab')}</Label>
                   <Input
                     id="lab-lab"
+                    readOnly={!!result?.report_id}
                     value={labName}
                     onChange={(e) => setLabName(e.target.value)}
                   />

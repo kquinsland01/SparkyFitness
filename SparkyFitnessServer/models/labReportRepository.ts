@@ -1,15 +1,18 @@
-import type { PoolClient } from 'pg';
-import type { TransactionClient } from '../db/clientScope.js';
+import {
+  withClient,
+  withTransaction,
+  type TransactionClient,
+} from '../db/clientScope.js';
 import type {
   LabReportDetail,
   LabReportListQuery,
   LabReportSummary,
   UpdateLabReportBody,
 } from '@workspace/shared';
-import { getClient } from '../db/poolManager.js';
 import { UnknownLabMarkerError, ValidationError } from '../utils/errors.js';
 import {
   insertResult,
+  loadAliasLookups,
   retireLabReports,
   updatedReferenceBounds,
   mapRowToReport,
@@ -23,10 +26,11 @@ export async function listLabReports(
   query: LabReportListQuery,
   authenticatedUserId?: string
 ): Promise<LabReportSummary[]> {
-  const client: PoolClient = await getClient(userId, authenticatedUserId);
-  try {
-    const result = await client.query(
-      `SELECT p.*, preview.* FROM (
+  return withClient(
+    { targetUserId: userId, actorUserId: authenticatedUserId },
+    async (client) => {
+      const result = await client.query(
+        `SELECT p.*, preview.* FROM (
          SELECT * FROM lab_reports h WHERE h.user_id=$1 AND NOT h.retired
            AND EXISTS(SELECT 1 FROM lab_results r WHERE r.report_id=h.id AND r.user_id=h.user_id)
          ORDER BY h.collected_on DESC NULLS LAST,h.collected_time DESC NULLS LAST,date_trunc('milliseconds',h.created_at) DESC,h.id DESC
@@ -38,16 +42,15 @@ export async function listLabReports(
          FROM lab_results r WHERE r.report_id=p.id AND r.user_id=p.user_id
        ) preview
        ORDER BY p.collected_on DESC NULLS LAST,p.collected_time DESC NULLS LAST,date_trunc('milliseconds',p.created_at) DESC,p.id DESC`,
-      [userId, query.limit, query.offset]
-    );
-    return result.rows.map((row) => ({
-      ...mapRowToReport(row),
-      result_count: row.result_count,
-      marker_ids: row.marker_ids,
-    }));
-  } finally {
-    client.release();
-  }
+        [userId, query.limit, query.offset]
+      );
+      return result.rows.map((row) => ({
+        ...mapRowToReport(row),
+        result_count: row.result_count,
+        marker_ids: row.marker_ids,
+      }));
+    }
+  );
 }
 
 export async function getLabReport(
@@ -55,23 +58,23 @@ export async function getLabReport(
   id: string,
   authenticatedUserId?: string
 ): Promise<LabReportDetail | null> {
-  const client: PoolClient = await getClient(userId, authenticatedUserId);
-  try {
-    // Read the header and results in one snapshot, even for read-only delegates.
-    await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-    const { rows } = await client.query(
-      'SELECT * FROM lab_reports WHERE user_id=$1 AND id=$2 AND NOT retired',
-      [userId, id]
-    );
-    const results = rows[0] ? await reportResults(client, userId, id) : [];
-    await client.query('COMMIT');
-    return results.length ? { report: mapRowToReport(rows[0]), results } : null;
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
-  } finally {
-    client.release();
-  }
+  return withTransaction(
+    { targetUserId: userId, actorUserId: authenticatedUserId },
+    async (client) => {
+      // Read the header and results in one snapshot, even for read-only delegates.
+      await client.query(
+        'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY'
+      );
+      const { rows } = await client.query(
+        'SELECT * FROM lab_reports WHERE user_id=$1 AND id=$2 AND NOT retired',
+        [userId, id]
+      );
+      const results = rows[0] ? await reportResults(client, userId, id) : [];
+      return results.length
+        ? { report: mapRowToReport(rows[0]), results }
+        : null;
+    }
+  );
 }
 
 async function lockReport(
@@ -154,6 +157,12 @@ export function updateLabReport(
     );
     if (removed.rowCount !== existing.length - kept.length)
       throw new Error('Incomplete report removal');
+    // Resolve every implicit addition against the same set of merge aliases.
+    const aliases = data.results.some(
+      (row) => !row.id && !row.custom_marker_id && !row.explicit_marker
+    )
+      ? await loadAliasLookups(client, userId)
+      : [];
     for (const { row, position } of orderedRows(data.results)) {
       if (row.id) {
         // Some older imports have individual date/lab corrections. Leave each
@@ -206,7 +215,8 @@ export function updateLabReport(
             lab_name: lab,
             source: previous.origin === 'manual' ? 'manual' : 'report',
           },
-          { id, position, time, createdAt: previous.created_at }
+          { id, position, time, createdAt: previous.created_at },
+          aliases
         );
         if (!saved) throw new UnknownLabMarkerError(position);
       }

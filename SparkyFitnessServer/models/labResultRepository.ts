@@ -554,11 +554,22 @@ export function updatedReferenceBounds(
     LabResultResponse,
     'unit' | 'marker_key' | 'ref_range_low' | 'ref_range_high'
   >,
-  change: Pick<UpdateLabResultBody, 'unit' | 'ref_range_low' | 'ref_range_high'>
+  change: Pick<
+    UpdateLabResultBody,
+    'unit' | 'ref_range_low' | 'ref_range_high'
+  > & {
+    marker_key?: string | null;
+    custom_marker_id?: string | null;
+  }
 ) {
+  // Equivalence can depend on the marker (e.g. sodium vs magnesium).
+  const destination = change.custom_marker_id
+    ? null
+    : (change.marker_key ?? old.marker_key);
   const keep =
     change.unit === undefined ||
-    sameLabUnit(change.unit, old.unit, old.marker_key);
+    (sameLabUnit(change.unit, old.unit, old.marker_key) &&
+      sameLabUnit(change.unit, old.unit, destination));
   return {
     low:
       change.ref_range_low === undefined
@@ -783,7 +794,9 @@ async function saveReport(
     if (!inserted.rows[0]) {
       // A key belongs to one operation. Never replay another origin's results.
       const existing = await client.query(
-        'SELECT * FROM lab_reports WHERE user_id=$1 AND client_request_id=$2 AND origin=$3 AND NOT retired FOR SHARE',
+        `SELECT * FROM lab_reports p WHERE p.user_id=$1 AND p.client_request_id=$2 AND p.origin=$3 AND NOT p.retired
+           AND EXISTS (SELECT 1 FROM lab_results r WHERE r.user_id=$1 AND r.report_id=p.id)
+         FOR SHARE`,
         [userId, data.client_request_id, origin]
       );
       if (!existing.rows[0])
@@ -978,7 +991,7 @@ async function loadNames(
 }
 
 /** The merge aliases, and the names the user gave built-in markers. */
-async function loadAliasLookups(
+export async function loadAliasLookups(
   client: QueryClient,
   userId: string
 ): Promise<LabMarkerAliasLookup[]> {

@@ -1,5 +1,7 @@
+import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, it, expect } from 'vitest';
+import { afterAll, beforeAll, describe, it, expect, vi } from 'vitest';
+import * as labResults from '../models/labResultRepository.js';
 import {
   labPlottedResults,
   updateLabReportBodySchema,
@@ -64,6 +66,128 @@ describe.runIf(hasTestDatabase())('lab report history', () => {
     results: [hdl, ldl],
   });
   const list = { offset: 0, limit: 10 };
+
+  it('retires legacy empty keyed reports on upgrade without changing live reports', async () => {
+    const user = await owner();
+    const input = body();
+    const deleted = await importLabReport(user, input);
+    const live = await importLabReport(user, body());
+    await db.query('DELETE FROM lab_results WHERE report_id=$1', [
+      deleted.report.id,
+    ]);
+    await expect(importLabReport(user, input)).rejects.toMatchObject({
+      status: 409,
+    });
+    const migration = await readFile(
+      new URL(
+        '../db/migrations/20261230113000_retire_lab_report_requests.sql',
+        import.meta.url
+      ),
+      'utf8'
+    );
+    await db.query('BEGIN');
+    try {
+      for (let run = 0; run < 2; run++) {
+        await db.query(migration);
+        const { rows } = await db.query(
+          'SELECT retired,lab_name,collected_on,collected_time,created_by_user_id,updated_by_user_id,client_request_id FROM lab_reports WHERE id=$1',
+          [deleted.report.id]
+        );
+        expect(rows[0]).toEqual({
+          retired: true,
+          lab_name: null,
+          collected_on: null,
+          collected_time: null,
+          created_by_user_id: null,
+          updated_by_user_id: null,
+          client_request_id: input.client_request_id,
+        });
+        const active = await db.query(
+          'SELECT retired,lab_name FROM lab_reports WHERE id=$1',
+          [live.report.id]
+        );
+        expect(active.rows[0]).toEqual({
+          retired: false,
+          lab_name: input.lab_name,
+        });
+      }
+    } finally {
+      await db.query('ROLLBACK');
+    }
+  });
+
+  it('requires unit equivalence for both markers when moving an entry', async () => {
+    const user = await owner();
+    const row = {
+      marker_key: 'sodium',
+      unit: 'mEq/L',
+      value_numeric: 140,
+      ref_range_low: 136,
+      ref_range_high: 144,
+    };
+    const saved = await createLabReport(user, {
+      ...body(),
+      results: [row, row, row],
+    });
+    const move = (index: number, marker_key: string) =>
+      updateLabResult(user, saved.results[index]!.id, {
+        marker_key,
+        unit: 'mmol/L',
+      });
+    expect(await move(0, 'magnesium')).toMatchObject({
+      ref_range_low: null,
+      ref_range_high: null,
+    });
+    expect(await move(1, 'sodium')).toMatchObject({
+      ref_range_low: 136,
+      ref_range_high: 144,
+    });
+    expect(
+      await updateLabResult(user, saved.results[2]!.id, {
+        marker_key: 'magnesium',
+        unit: 'mmol/L',
+        ref_range_low: 1,
+        ref_range_high: 2,
+      })
+    ).toMatchObject({ ref_range_low: 1, ref_range_high: 2 });
+  });
+
+  it('resolves repeated additions through merge aliases and respects explicit choices', async () => {
+    const user = await owner();
+    const saved = await createLabReport(user, body());
+    await mergeLabMarkers(user, {
+      sources: [{ marker_key: 'hdl' }],
+      target: { marker_key: 'ldl' },
+      dry_run: false,
+    });
+    // Remove the alias from a separate connection between the two inserts.
+    const insert = labResults.insertResult;
+    const spy = vi
+      .spyOn(labResults, 'insertResult')
+      .mockImplementationOnce(async (...args) => {
+        const row = await insert(...args);
+        const removed = await db.query(
+          "DELETE FROM lab_marker_aliases WHERE user_id=$1 AND alias_marker_key='hdl'",
+          [user]
+        );
+        expect(removed.rowCount).toBe(1);
+        return row;
+      });
+    try {
+      const updated = await updateLabReport(user, saved.report.id, {
+        revision: 2,
+        results: [hdl, hdl, { ...hdl, explicit_marker: true }],
+      });
+      expect(spy).toHaveBeenCalledTimes(3);
+      expect(updated?.results.map((row) => row.marker_key)).toEqual([
+        'ldl',
+        'ldl',
+        'hdl',
+      ]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
 
   it('invalidates stale edits once per merged report and preserves fasting and order', async () => {
     const user = await owner();
