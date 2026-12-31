@@ -38,7 +38,7 @@ import {
   useLabMarkerNames,
   useScanLabReport,
 } from '@/hooks/Labs/useLabResults';
-import { exactLabValue, formatLabRange, labNumber } from './labFormat';
+import { exactLabValue, formatLabRange, labEditNumber } from './labFormat';
 import LabImportRowEditor, { LabMarkerSourceBadge } from './LabImportRowEditor';
 import { LabFastingBadge, LabFastingControl } from './LabFastingControl';
 import {
@@ -224,7 +224,7 @@ const LabImportDialog = ({
       setLeftOut({});
       setValues(
         Object.fromEntries(
-          planned.map((r) => [r.key, labNumber(r.result.value)])
+          planned.map((r) => [r.key, labEditNumber(r.result.value)])
         )
       );
       setLabName(response.report.lab_name ?? '');

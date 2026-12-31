@@ -33,7 +33,7 @@ import {
   isLabConflict,
   useSaveLabResult,
 } from '@/hooks/Labs/useLabResults';
-import { exactLabValue, exactRangeBound, labNumber } from './labFormat';
+import { exactLabValue, exactRangeBound, labEditNumber } from './labFormat';
 import LabMarkerSearch, { type LabMarkerSearchChoice } from './LabMarkerSearch';
 import { LabUnitNotice } from './LabUnitNotice';
 import { LabFastingControl } from './LabFastingControl';
@@ -55,7 +55,7 @@ interface LabResultDialogProps {
 type Picked = LabMarkerSearchChoice;
 
 const text = (value: number | null | undefined) =>
-  value == null ? '' : labNumber(value);
+  value == null ? '' : labEditNumber(value);
 
 const LabResultDialog = ({
   owner,

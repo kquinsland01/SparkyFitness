@@ -1,10 +1,13 @@
 import { savedRow, prepareRow } from '@/pages/Labs/labReportDraft';
 import type { LabResultResponse } from '@workspace/shared';
+import { result } from './labsTestKit';
 import { formatLabTime } from '@/pages/Labs/labFormat';
 import { parseLabValue } from '@workspace/shared';
 import {
-  formatLabRange,
+  exactLabValue,
+  labEditNumber,
   labResultText,
+  formatLabRange,
   formatLabValue,
   labNumber,
 } from '@/pages/Labs/labFormat';
@@ -46,6 +49,24 @@ it('formats the collection clock without shifting it to another zone', () => {
   expect(formatLabTime('18:30', 'h:mm A')).toBe('6:30 PM');
   expect(formatLabTime('18:30', 'HH:mm')).toBe('18:30');
   expect(formatLabTime(null, 'HH:mm')).toBe('');
+});
+
+it('preserves text qualifiers and units', () => {
+  expect(
+    labResultText(result({ value_text: '<', value_numeric: 5, unit: 'mg/L' }))
+  ).toBe('< 5 mg/L');
+  expect(
+    labResultText(
+      result({ value_text: 'Trace', value_numeric: null, unit: 'mg/L' })
+    )
+  ).toBe('Trace mg/L');
+});
+it('keeps edits distinct from values just below a boundary', () => {
+  const below = 29.999999999999996;
+  expect(labEditNumber(below)).toBe(String(below));
+  expect(formatLabValue(below, 'u')).toBe(String(below) + ' u');
+  expect(formatLabRange(below, null, 'u')).toBe('≥ ' + String(below) + ' u');
+  expect(exactLabValue('30', below)).toBe(30);
 });
 
 it('keeps printed bounds when filling the first unit and reviews qualifiers before numbers', () => {

@@ -21,6 +21,7 @@ import {
   useLabReport,
   useDeleteLabReport,
 } from '@/hooks/Labs/useLabResults';
+import LabRangeBar, { ReportRangeNotice } from './LabRangeBar';
 import { MarkerKind } from './LabMarkerSearch';
 import LabReportEditor from './LabReportEditor';
 import { usePreferences } from '@/contexts/PreferencesContext';
@@ -217,6 +218,7 @@ export function LabReportViewer({
           </p>
         ) : data ? (
           <>
+            {data.results.some((r) => r.ranges) && <ReportRangeNotice />}
             <ul className="divide-y">
               {data.results.map((row) => {
                 const key = row.marker_key ?? row.custom_marker_id ?? '';
@@ -255,6 +257,13 @@ export function LabReportViewer({
                           .join(' · ')}
                       </p>
                     )}
+                    <LabRangeBar
+                      qualified={!!row.value_text}
+                      value={row.value_numeric}
+                      ranges={row.ranges}
+                      markerKey={row.marker_key}
+                      unit={row.unit}
+                    />
                     {range && (
                       <p className="text-muted-foreground">
                         {t(

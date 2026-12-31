@@ -401,7 +401,8 @@ export const labHistoryPoints = (
 export function labMarkerHistory(
   allResults: LabResultResponse[],
   marker: LabMarker | null | undefined,
-  filter: LabFastingFilter
+  filter: LabFastingFilter,
+  { exactOnly = false }: { exactOnly?: boolean } = {}
 ) {
   const hasFasting = allResults.some((r) => r.fasting != null);
   const results = hasFasting
@@ -415,7 +416,10 @@ export function labMarkerHistory(
           : undefined,
       }
     : { ref_range_low: null, ref_range_high: null };
-  const plotted = labPlottedResults(results, undefined, fallback);
+  // A qualified value (e.g. "<5") stays in history and counts as unit
+  // evidence, but its bound is not an exact observation or a unit mismatch.
+  const candidates = exactOnly ? results.filter((r) => !r.value_text) : results;
+  const plotted = labPlottedResults(candidates, undefined, fallback);
   const lastPlotted = plotted.at(-1);
   return {
     results,
@@ -425,7 +429,8 @@ export function labMarkerHistory(
     unitless: unitlessMarkerId(fallback) !== null,
     points: chartPoints(plotted),
     notPlotted:
-      results.filter((r) => r.value_numeric !== null).length - plotted.length,
+      candidates.filter((r) => r.value_numeric !== null).length -
+      plotted.length,
     range: lastPlotted
       ? effectiveLabRange(lastPlotted, fallback)
       : { low: null, high: null },

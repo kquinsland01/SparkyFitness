@@ -1,3 +1,5 @@
+import LabRangeBar, { ReportRangeNotice } from './LabRangeBar';
+import { usePreferences } from '@/contexts/PreferencesContext';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -18,7 +20,7 @@ import {
   LAB_HISTORY_LIMIT,
   useAllLabResults,
 } from '@/hooks/Labs/useLabResults';
-import { formatLabRange, labResultText } from './labFormat';
+import { formatLabTime, formatLabRange, labResultText } from './labFormat';
 import { LabFastingBadge } from './LabFastingControl';
 
 /** The most results the server returns for this list, newest first. */
@@ -48,6 +50,7 @@ const LabResultsByDate = ({
   onOpenMarker,
 }: LabResultsByDateProps) => {
   const { t } = useTranslation();
+  const { timeFormat } = usePreferences();
   const all = useAllLabResults(owner);
   const days = useMemo(() => labResultsByDate(all.data ?? []), [all.data]);
   const [picked, setPicked] = useState<string | null>(null);
@@ -146,7 +149,7 @@ const LabResultsByDate = ({
                 return (
                   <li
                     key={result.id}
-                    className="flex items-center justify-between gap-2 p-3"
+                    className="flex flex-wrap items-center justify-between gap-2 p-3"
                   >
                     <div className="min-w-0">
                       {marker ? (
@@ -165,6 +168,9 @@ const LabResultsByDate = ({
                       )}
                       <div className="text-xs text-muted-foreground">
                         {labResultText(result)}
+                        {result.collected_time &&
+                          ' · ' +
+                            formatLabTime(result.collected_time, timeFormat)}
                         {range ? ` · ${range}` : ''}
                         {result.lab_name ? ` · ${result.lab_name}` : ''}
                       </div>
@@ -174,6 +180,16 @@ const LabResultsByDate = ({
                       {marker && statusLabel(result, marker)}
                       {editAction(result)}
                     </div>
+                    {result.ranges && (
+                      <div className="w-full">
+                        <LabRangeBar
+                          qualified={!!result.value_text}
+                          value={result.value_numeric}
+                          unit={result.unit}
+                          ranges={result.ranges}
+                        />
+                      </div>
+                    )}
                   </li>
                 );
               })}
@@ -181,6 +197,7 @@ const LabResultsByDate = ({
           )}
         </CardContent>
       </Card>
+      {day?.results.some((r) => r.ranges) && <ReportRangeNotice />}
       {(all.data?.length ?? 0) >= LAB_HISTORY_LIMIT && (
         <p className="text-xs text-muted-foreground md:col-span-2">
           {t(

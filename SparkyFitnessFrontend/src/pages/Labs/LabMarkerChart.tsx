@@ -10,7 +10,7 @@ import {
 } from 'recharts';
 import { useTranslation } from 'react-i18next';
 import type { LabHistoryPoint } from '@workspace/shared';
-import { labNumber } from './labFormat';
+import { labNumber, labEditNumber } from './labFormat';
 
 interface LabMarkerChartProps {
   points: LabHistoryPoint[];
@@ -98,8 +98,8 @@ const LabMarkerChart = ({ points, unit, low, high }: LabMarkerChartProps) => {
                 const fasting = (item?.payload as LabHistoryPoint | undefined)
                   ?.fasting;
                 const text = unit
-                  ? `${labNumber(Number(value))} ${unit}`
-                  : labNumber(Number(value));
+                  ? `${labEditNumber(Number(value))} ${unit}`
+                  : labEditNumber(Number(value));
                 return [
                   fasting == null
                     ? text

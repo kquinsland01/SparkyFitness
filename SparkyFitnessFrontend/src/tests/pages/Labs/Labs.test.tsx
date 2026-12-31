@@ -77,6 +77,28 @@ beforeEach(() => {
 });
 
 describe('Labs page', () => {
+  it('labels a custom fallback in the status and chart', async () => {
+    const latest = result({
+      marker_key: null,
+      custom_marker_id: customMarker().id,
+      unit: 'umol/L',
+      value_numeric: 25,
+      ref_range_low: null,
+      ref_range_high: null,
+    });
+    api.listLatestLabResults.mockResolvedValue([latest]);
+    api.listLabResults.mockResolvedValue([latest]);
+    renderPage();
+    expect(
+      await screen.findByText(/Custom marker default/)
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Homocysteine'));
+    expect(
+      await screen.findByText('Custom marker default')
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Sparky preset/)).toBeNull();
+  });
+
   it('explains the shared collection fields on a manual report and omits them on save', async () => {
     const linked = result({
       report_id: 'report',

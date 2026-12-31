@@ -45,6 +45,8 @@ import {
   type ReportRow,
 } from './labReportDraft';
 import LabMarkerSearch, { MarkerKind } from './LabMarkerSearch';
+import LabRangeBar, { ReportRangeNotice } from './LabRangeBar';
+import LabRangeFields from './LabRangeFields';
 import { TimeInput } from '@/components/ui/TimeInput';
 import { formatLabRange, formatLabTime, labResultText } from './labFormat';
 
@@ -358,6 +360,9 @@ export default function LabReportEditor({
                   )}
                 </p>
               )}
+              {submitted.body.results.some((r) => r.ranges) && (
+                <ReportRangeNotice />
+              )}
               <ul className="divide-y rounded-lg border">
                 {submitted.body.results.map((result, i) => {
                   const row = rows[i];
@@ -403,6 +408,13 @@ export default function LabReportEditor({
                       {(rowDay !== date || rowLab !== lab) && (
                         <p>{[rowLab, rowDay].filter(Boolean).join(' · ')}</p>
                       )}
+                      <LabRangeBar
+                        qualified={!!result.value_text}
+                        value={result.value_numeric}
+                        markerKey={result.marker_key}
+                        unit={result.unit}
+                        ranges={result.ranges}
+                      />
                       {range && (
                         <p className="text-muted-foreground">
                           {t(
@@ -597,6 +609,7 @@ export default function LabReportEditor({
                             {t('labs.report.text', 'Text result')}
                           </label>
                         </div>
+                        <LabRangeFields row={row} change={change} />
                         {!row.text && (
                           <LabUnitNotice
                             marker={row.marker}
@@ -694,15 +707,20 @@ export default function LabReportEditor({
                       <p className="text-sm text-destructive">
                         {issue === 'marker'
                           ? t('labs.report.pick', 'Choose a measurement.')
-                          : issue === 'range'
+                          : issue === 'bands'
                             ? t(
-                                'labs.rangeInvalid',
-                                'Enter numbers, with the low value not above the high value.'
+                                'labs.report.invalidBands',
+                                'Check the unit and ranges. Use fully nested intervals or separate intervals that do not overlap.'
                               )
-                            : t(
-                                'labs.report.value',
-                                'Enter a number or select Text result.'
-                              )}
+                            : issue === 'range'
+                              ? t(
+                                  'labs.rangeInvalid',
+                                  'Enter numbers, with the low value not above the high value.'
+                                )
+                              : t(
+                                  'labs.report.value',
+                                  'Enter a number or select Text result.'
+                                )}
                       </p>
                     )}
                   </fieldset>
