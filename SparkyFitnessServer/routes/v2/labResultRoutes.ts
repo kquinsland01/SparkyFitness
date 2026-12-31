@@ -1,3 +1,4 @@
+import { lookupLabAliases } from '../../models/labAliasRepository.js';
 import express from 'express';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
@@ -5,6 +6,8 @@ import {
   LAB_MARKER_PRESETS,
   createLabMarkerBodySchema,
   createLabReportBodySchema,
+  createLabCsvReportBodySchema,
+  labAliasLookupSchema,
   labReportListQuerySchema,
   updateLabReportBodySchema,
   deleteLabReportBodySchema,
@@ -23,6 +26,7 @@ import checkPermissionMiddleware from '../../middleware/checkPermissionMiddlewar
 import {
   createLabMarker,
   createLabReport,
+  createLabCsvReport,
   createLabResult,
   deleteLabMarker,
   deleteLabMarkerAlias,
@@ -871,7 +875,7 @@ router.delete('/entries/:id', async (req, res, next) => {
  *   delete:
  *     summary: Delete every imported report and its results
  *     description: >
- *       Deletes all results in imported reports, including later additions, and
+ *       Deletes all results in scanned, clinical and CSV reports, including later additions, and
  *       custom markers left empty. Manual reports and standalone results are kept.
  *     tags: [Wellness & Metrics]
  *     security:
@@ -922,20 +926,100 @@ router.delete('/entries/:id', async (req, res, next) => {
  *       409:
  *         description: Request ID unavailable for this operation
  */
-router.post('/reports', async (req, res, next) => {
-  try {
-    const { targetUserId, authenticatedUserId } = actingUsers(req);
-    const parsed = createLabReportBodySchema.safeParse(req.body);
-    if (!parsed.success) return invalidBody(res, parsed.error);
-    const { replayed, ...saved } = await createLabReport(
-      targetUserId,
-      parsed.data,
-      authenticatedUserId
-    );
-    res.status(replayed ? 200 : 201).json(saved);
-  } catch (error) {
-    next(error);
-  }
+router.post('/reports', async (req, res) => {
+  const { targetUserId, authenticatedUserId } = actingUsers(req);
+  const parsed = createLabReportBodySchema.safeParse(req.body);
+  if (!parsed.success) return invalidBody(res, parsed.error);
+  const { replayed, ...saved } = await createLabReport(
+    targetUserId,
+    parsed.data,
+    authenticatedUserId
+  );
+  res.status(replayed ? 200 : 201).json(saved);
+});
+
+/**
+ * @swagger
+ * /v2/lab-results/reports/csv:
+ *   post:
+ *     summary: Save a reviewed CSV report and explicitly confirmed mappings atomically
+ *     tags: [Wellness & Metrics]
+ *     security:
+ *       - cookieAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             $ref: '#/components/schemas/CreateLabCsvReport'
+ *     responses:
+ *       201:
+ *         description: Saved CSV report
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/LabReportDetail'
+ *       200:
+ *         description: Previous save for this key, without applying mappings again
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/LabReportDetail'
+ *       400:
+ *         description: Invalid report or conflicting mappings
+ *       403:
+ *         description: Missing check-in permission
+ *       409:
+ *         description: Key used for another report origin
+ */
+router.post('/reports/csv', async (req, res) => {
+  const { targetUserId, authenticatedUserId } = actingUsers(req);
+  const parsed = createLabCsvReportBodySchema.safeParse(req.body);
+  if (!parsed.success) return invalidBody(res, parsed.error);
+  const { replayed, ...saved } = await createLabCsvReport(
+    targetUserId,
+    parsed.data,
+    authenticatedUserId
+  );
+  res.status(replayed ? 200 : 201).json(saved);
+});
+
+/**
+ * @swagger
+ * /v2/lab-results/marker-aliases/lookup:
+ *   post:
+ *     description: Read-only step in CSV import. Delegates need can_manage_checkin to use this endpoint.
+ *     summary: Look up previously confirmed mappings for CSV measurement names
+ *     tags: [Wellness & Metrics]
+ *     security:
+ *       - cookieAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             $ref: '#/components/schemas/LabAliasLookup'
+ *     responses:
+ *       200:
+ *         description: Matching names and stable targets for this profile
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: array
+ *               items:
+ *                 $ref: '#/components/schemas/LabAlias'
+ *       400:
+ *         description: Invalid names
+ *       403:
+ *         description: Missing check-in permission
+ */
+router.post('/marker-aliases/lookup', async (req, res) => {
+  const parsed = labAliasLookupSchema.safeParse(req.body);
+  if (!parsed.success) return invalidBody(res, parsed.error);
+  const { targetUserId, authenticatedUserId } = actingUsers(req);
+  res.json(
+    await lookupLabAliases(targetUserId, parsed.data.names, authenticatedUserId)
+  );
 });
 
 // POST /api/v2/lab-results/imports

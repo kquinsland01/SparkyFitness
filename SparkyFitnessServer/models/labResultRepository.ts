@@ -1,3 +1,4 @@
+import { applyLabAliases } from './labAliasRepository.js';
 import type { PoolClient } from 'pg';
 import {
   rangeApplies,
@@ -31,6 +32,7 @@ import {
 import type {
   CreateLabMarkerBody,
   CreateLabReportBody,
+  CreateLabCsvReportBody,
   DeleteLabImportsResponse,
   ImportLabReportBody,
   LabReportDetail,
@@ -963,7 +965,7 @@ export function orderedRows<
     .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 }
 
-type ReportInput = Omit<CreateLabReportBody, 'client_request_id'> & {
+type ReportInput = Omit<CreateLabCsvReportBody, 'client_request_id'> & {
   client_request_id?: string | null;
 };
 
@@ -1093,10 +1095,18 @@ export function createLabReport(
   return saveReport(userId, data, 'manual', authenticatedUserId);
 }
 
+export function createLabCsvReport(
+  userId: string,
+  data: CreateLabCsvReportBody,
+  authenticatedUserId?: string
+) {
+  return saveReport(userId, data, 'csv', authenticatedUserId);
+}
+
 async function saveReport(
   userId: string,
   data: ReportInput,
-  origin: 'manual' | 'imported',
+  origin: 'manual' | 'imported' | 'csv',
   authenticatedUserId?: string
 ) {
   return withLabWrite(userId, authenticatedUserId, (client, actor) =>
@@ -1114,7 +1124,7 @@ async function writeReport(
       timestampSourceKey?: string;
     })[];
   },
-  origin: 'manual' | 'imported'
+  origin: 'manual' | 'imported' | 'csv'
 ): Promise<ImportLabReportResponse & { replayed: boolean }> {
   const inserted = await client.query(
     `INSERT INTO lab_reports (user_id,lab_name,collected_on,client_request_id,created_by_user_id,updated_by_user_id,origin,collected_time)
@@ -1174,7 +1184,7 @@ async function writeReport(
         time: data.collected_time ?? null,
         createdAt: report.created_at,
         revision: report.revision,
-        checkMarkerChoice: origin === 'manual' ? checkMarkerChoice : undefined,
+        checkMarkerChoice: origin === 'imported' ? undefined : checkMarkerChoice,
         origin: report.origin,
         clinicalSourceKey: row.clinicalSourceKey,
         timestampSourceKey: row.timestampSourceKey,
@@ -1190,6 +1200,8 @@ async function writeReport(
     };
   }
   await writeLabRanges(client, userId, writes);
+  if (origin === 'csv')
+    await applyLabAliases(client, userId, actor, data.results, results);
   return { report, results, replayed: false };
 }
 
@@ -1703,6 +1715,23 @@ export async function mergeLabMarkers(
         ?.name as string;
       await dropNameAlias(client, userId, targetName);
     }
+
+    // Retarget saved CSV preferences before deleting a custom source can cascade.
+    await client.query(
+      `UPDATE lab_csv_marker_mappings
+       SET marker_key = $4, custom_marker_id = $5::uuid,
+           updated_by_user_id = $6, updated_at = NOW()
+       WHERE user_id = $1
+         AND (marker_key = ANY($2::text[]) OR custom_marker_id = ANY($3::uuid[]))`,
+      [
+        userId,
+        sourceKeys,
+        sourceIds,
+        target.marker_key ?? null,
+        target.custom_marker_id ?? null,
+        actor,
+      ]
+    );
 
     // Aliases of a source now lead to the target.
     await client.query(

@@ -421,6 +421,50 @@ export const updateLabReportBodySchema = z
     { path: ['results'], message: 'A saved result may appear only once' }
   );
 export type UpdateLabReportBody = z.infer<typeof updateLabReportBodySchema>;
+
+/** Keep punctuation and qualifiers. Only normalize whitespace, case and Unicode composition. */
+export function labAliasKey(name: string) {
+  return name.normalize('NFC').trim().toLowerCase().replace(/\s+/gu, ' ');
+}
+const aliasSource = z
+  .string()
+  .trim()
+  .min(1)
+  .max(200)
+  .refine((name) => !name.includes('\u0000') && !/[\uD800-\uDFFF]/u.test(name));
+export const labAliasLookupSchema = z.strictObject({
+  names: z.array(aliasSource).min(1).max(200),
+});
+export const labAliasSchema = z
+  .object({
+    normalized_name: z.string(),
+    source_name: z.string(),
+    marker_key: z.string().nullable(),
+    custom_marker_id: z.string().uuid().nullable(),
+  })
+  .refine(
+    (alias) => (alias.marker_key === null) !== (alias.custom_marker_id === null)
+  );
+export type LabAlias = z.infer<typeof labAliasSchema>;
+
+export const createLabCsvReportBodySchema = createLabReportBodySchema.extend({
+  results: z
+    .array(
+      groupedLabResultSchema.safeExtend({
+        mapping: z
+          .strictObject({
+            source_name: aliasSource,
+            action: z.enum(['remember', 'forget']),
+          })
+          .optional(),
+      })
+    )
+    .min(1)
+    .max(200),
+});
+export type CreateLabCsvReportBody = z.infer<
+  typeof createLabCsvReportBodySchema
+>;
 const builtInMarkerKeySchema = z
   .string()
   .refine((key) => BUILT_IN_MARKER_KEYS.has(key), 'unknown marker_key');

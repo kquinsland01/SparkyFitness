@@ -1,3 +1,4 @@
+import { lookupLabAliases } from '../models/labAliasRepository.js';
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, it, expect, vi } from 'vitest';
@@ -19,6 +20,8 @@ import {
   listLatestLabResults,
   listLabResults,
   createLabReport,
+  createLabCsvReport,
+  deleteLabReports,
   createLabResult,
   deleteLabMarker,
   deleteLabResult,
@@ -94,6 +97,192 @@ describe.runIf(hasTestDatabase())('lab report history', () => {
     results: [hdl, ldl],
   });
   const list = { offset: 0, limit: 10 };
+
+  it.each(['bulk', 'individual'])(
+    'rejects a delayed CSV retry after %s deletion without reverting a newer mapping',
+    async (mode) => {
+      const user = await owner();
+      const mapping = { source_name: 'X', action: 'remember' as const };
+      const first = { ...body(), results: [{ ...hdl, mapping }] };
+      const { report } = await createLabCsvReport(user, first);
+      if (mode === 'bulk') await deleteLabReports(user, null);
+      else expect(await deleteLabReport(user, report.id, 1)).toBe(true);
+      const second = await createLabCsvReport(user, {
+        ...body(),
+        results: [{ ...ldl, mapping }],
+      });
+      await expect(createLabCsvReport(user, first)).rejects.toMatchObject({
+        status: 409,
+      });
+      expect(await lookupLabAliases(user, ['X'])).toMatchObject([
+        { marker_key: 'ldl' },
+      ]);
+      expect(await listLabReports(user, list)).toMatchObject([
+        { id: second.report.id },
+      ]);
+    }
+  );
+
+  it('saves owner-scoped aliases transactionally without replaying stale choices', async () => {
+    const user = await owner(),
+      other = await owner();
+    const mapping = { source_name: 'My  HDL', action: 'remember' as const };
+    const lookup = () => lookupLabAliases(user, [' MY hdl ']);
+    const first = { ...body(), results: [{ ...hdl, mapping }] };
+    const manual = await createLabReport(user, body());
+    expect((await createLabCsvReport(user, first)).report.origin).toBe('csv');
+    expect(await lookup()).toMatchObject([
+      { marker_key: 'hdl', normalized_name: 'my hdl' },
+    ]);
+    expect(await lookupLabAliases(other, ['My HDL'])).toEqual([]);
+    await expect(
+      createLabReport(user, {
+        ...body(),
+        client_request_id: first.client_request_id,
+      })
+    ).rejects.toMatchObject({ status: 409 });
+    const second = await createLabCsvReport(user, {
+      ...body(),
+      results: [
+        { custom_marker_name: 'Own', value_numeric: 4, unit: '%', mapping },
+      ],
+    });
+    const id = second.results[0]!.custom_marker_id;
+    expect(id).toBeTruthy();
+    await expect(
+      db.query(
+        'UPDATE lab_csv_marker_mappings SET user_id=$1 WHERE user_id=$2',
+        [other, user]
+      )
+    ).rejects.toMatchObject({ code: '23503' });
+    await createLabCsvReport(user, body());
+    expect((await createLabCsvReport(user, first)).replayed).toBe(true);
+    expect(await lookup()).toMatchObject([
+      { custom_marker_id: id, marker_key: null },
+    ]);
+    await createLabCsvReport(user, {
+      ...body(),
+      results: [{ ...ldl, mapping: { ...mapping, action: 'forget' } }],
+    });
+    expect(await lookup()).toEqual([]);
+    expect(await deleteLabReports(user, null)).toMatchObject({
+      reports: 4,
+      results: 5,
+    });
+    expect(await listLabReports(user, list)).toMatchObject([
+      { id: manual.report.id },
+    ]);
+  });
+
+  it('audits the delegate and removes only mappings whose targets disappear', async () => {
+    const user = await owner();
+    await db.query(
+      `INSERT INTO family_access(owner_user_id,family_user_id,family_email,access_permissions,is_active,status)
+    VALUES($1,$2,$3,'{"can_manage_checkin":true}'::jsonb,true,'active')`,
+      [user, delegate, delegate + '@example.test']
+    );
+    await createLabCsvReport(
+      user,
+      {
+        ...body(),
+        results: [
+          { ...hdl, mapping: { source_name: 'X', action: 'remember' } },
+          {
+            custom_marker_name: 'Own',
+            unit: '%',
+            value_numeric: 4,
+            mapping: { source_name: 'Y', action: 'remember' },
+          },
+        ],
+      },
+      delegate
+    );
+    expect(
+      (
+        await db.query(
+          'SELECT created_by_user_id FROM lab_csv_marker_mappings WHERE user_id=$1',
+          [user]
+        )
+      ).rows
+    ).toEqual(Array(2).fill({ created_by_user_id: delegate }));
+    expect(await lookupLabAliases(user, ['X', 'Y'], delegate)).toHaveLength(2);
+    expect(await lookupLabAliases(delegate, ['X', 'Y'])).toEqual([]);
+    await deleteLabReports(user, null, delegate);
+    expect(await lookupLabAliases(user, ['X', 'Y'])).toMatchObject([
+      { marker_key: 'hdl' },
+    ]);
+  });
+  it('rolls back new markers, rows and report when two aliases conflict', async () => {
+    const user = await owner();
+    const mapping = { source_name: 'X', action: 'remember' as const };
+    await expect(
+      createLabCsvReport(user, {
+        ...body(),
+        results: [
+          { ...hdl, mapping },
+          {
+            custom_marker_name: 'New',
+            value_numeric: 5,
+            unit: '%',
+            mapping: { ...mapping, source_name: 'x' },
+          },
+        ],
+      })
+    ).rejects.toThrow('one mapping');
+    expect(await lookupLabAliases(user, ['x'])).toEqual([]);
+    for (const table of ['lab_markers', 'lab_reports', 'lab_results'])
+      expect(
+        (
+          await db.query('SELECT id FROM ' + table + ' WHERE user_id=$1', [
+            user,
+          ])
+        ).rows
+      ).toEqual([]);
+  });
+
+  it('retargets CSV preferences through merges without overwriting merge aliases', async () => {
+    const user = await owner();
+    const mapping = {
+      source_name: 'Outside label',
+      action: 'remember' as const,
+    };
+    const csv = await createLabCsvReport(user, {
+      ...body(),
+      results: [
+        { custom_marker_name: 'Own', unit: '%', value_numeric: 3, mapping },
+      ],
+    });
+    const custom_marker_id = csv.results[0]!.custom_marker_id!;
+    await mergeLabMarkers(user, {
+      sources: [{ custom_marker_id }],
+      target: { marker_key: 'hdl' },
+      dry_run: false,
+    });
+    await mergeLabMarkers(user, {
+      sources: [{ marker_key: 'hdl' }],
+      target: { marker_key: 'ldl' },
+      dry_run: false,
+    });
+    expect(await lookupLabAliases(user, ['Outside label'])).toMatchObject([
+      { marker_key: 'ldl', custom_marker_id: null },
+    ]);
+    const saved = await createLabCsvReport(user, {
+      ...body(),
+      results: [
+        hdl,
+        {
+          ...hdl,
+          explicit_marker: true,
+          mapping: { ...mapping, action: 'forget' },
+        },
+      ],
+    });
+    expect(saved.results.map((r) => r.marker_key)).toEqual(['ldl', 'hdl']);
+    expect(await lookupLabAliases(user, ['Outside label'])).toEqual([]);
+    expect((await createLabReport(user, body())).results[0]?.marker_key).toBe(
+      'ldl'
+    );
+  });
 
   it('clears later additions to imports while keeping manual reports and standalone results', async () => {
     const user = await owner();
