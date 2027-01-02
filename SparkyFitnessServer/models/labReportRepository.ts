@@ -153,9 +153,12 @@ export function updateLabReport(
     );
     if (removed.rowCount !== existing.length - kept.length)
       throw new Error('Incomplete report removal');
-    // Resolve every implicit addition against the same set of merge aliases.
+    // Resolve implicit additions and reclaim explicit names from one snapshot.
     const aliases = data.results.some(
-      (row) => !row.id && !row.custom_marker_id && !row.explicit_marker
+      (row) =>
+        !row.id &&
+        !row.custom_marker_id &&
+        (row.custom_marker_name || !row.explicit_marker)
     )
       ? await loadAliasLookups(client, userId)
       : [];

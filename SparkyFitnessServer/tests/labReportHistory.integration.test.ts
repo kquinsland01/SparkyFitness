@@ -225,60 +225,86 @@ describe.runIf(hasTestDatabase())('lab report history', () => {
     expect((await createLabReport(user, draft)).replayed).toBe(true);
   });
 
-  it('rolls back a report edit when a built-in takes a proposed name', async () => {
-    const user = await owner();
-    const saved = await createLabReport(user, body());
-    await labResults.setLabMarkerName(user, 'hba1c', 'A1C (Quest)');
-    const edit = {
-      revision: 1,
-      results: [
-        { ...hdl, id: saved.results[0]!.id, value_numeric: 77 },
-        {
-          custom_marker_name: 'A1C (QUEST)',
-          unit: '%',
-          value_numeric: 5,
-          explicit_marker: true,
-        },
-      ],
-    };
-    await expect(
-      updateLabReport(user, saved.report.id, edit)
-    ).rejects.toMatchObject({
-      code: '23505',
-      position: 1,
-    });
-    expect(await getLabReport(user, saved.report.id)).toMatchObject({
-      report: { revision: 1 },
-      results: [hdl, ldl],
-    });
-  });
-
-  it('keeps a deliberately recreated custom marker separate from a previous merge', async () => {
-    const user = await owner();
-    const custom = {
-      custom_marker_name: 'Reclaimed',
-      unit: 'mg/dL',
-      value_numeric: 7,
-    };
-    const save = (explicit_marker: boolean) =>
-      createLabReport(user, {
-        ...body(),
-        results: [{ ...custom, explicit_marker }],
+  it.each([
+    ['A1C (Quest)', 'A1C (QUEST)'],
+    ['İndex A', 'i\u0307ndex a'],
+    ['i\u0307ndex a', 'İndex A'],
+  ])(
+    'rolls back a report edit when a built-in takes %s before saving %s',
+    async (displayName, proposal) => {
+      const user = await owner();
+      const saved = await createLabReport(user, body());
+      await labResults.setLabMarkerName(user, 'hba1c', displayName);
+      const edit = {
+        revision: 1,
+        results: [
+          { ...hdl, id: saved.results[0]!.id, value_numeric: 77 },
+          {
+            custom_marker_name: proposal,
+            unit: '%',
+            value_numeric: 5,
+            explicit_marker: true,
+          },
+        ],
+      };
+      await expect(
+        updateLabReport(user, saved.report.id, edit)
+      ).rejects.toMatchObject({
+        code: '23505',
+        position: 1,
       });
-    const first = (await save(true)).results[0]!.custom_marker_id!;
-    await mergeLabMarkers(user, {
-      target: { marker_key: 'hdl' },
-      sources: [{ custom_marker_id: first }],
-      dry_run: false,
-    });
-    expect((await save(false)).results[0]?.marker_key).toBe('hdl');
-    const recreated = (await save(true)).results[0]!;
-    expect(recreated.custom_marker_id).toBeTruthy();
-    expect(recreated.custom_marker_id).not.toBe(first);
-    expect((await save(false)).results[0]?.custom_marker_id).toBe(
-      recreated.custom_marker_id
-    );
-  });
+      expect(await getLabReport(user, saved.report.id)).toMatchObject({
+        report: { revision: 1 },
+        results: [hdl, ldl],
+      });
+    }
+  );
+
+  it.each([
+    ['Reclaimed', 'Reclaimed', false],
+    ['İndex A', 'i\u0307ndex a', false],
+    ['i\u0307ndex a', 'İndex A', false],
+    ['İndex A', 'i\u0307ndex a', true],
+  ] as const)(
+    'reclaims %s as %s after a merge without redirecting later imports (edit %s)',
+    async (original, replacement, editing) => {
+      const user = await owner();
+      const custom = {
+        custom_marker_name: original,
+        unit: 'mg/dL',
+        value_numeric: 7,
+      };
+      const save = (explicit_marker: boolean) =>
+        createLabReport(user, {
+          ...body(),
+          results: [{ ...custom, explicit_marker }],
+        });
+      const first = (await save(true)).results[0]!.custom_marker_id!;
+      await mergeLabMarkers(user, {
+        target: { marker_key: 'hdl' },
+        sources: [{ custom_marker_id: first }],
+        dry_run: false,
+      });
+      const merged = await save(false);
+      expect(merged.results[0]?.marker_key).toBe('hdl');
+      custom.custom_marker_name = replacement;
+      const saved = editing
+        ? await updateLabReport(user, merged.report.id, {
+            revision: 1,
+            results: [{ ...custom, explicit_marker: true }],
+          })
+        : await save(true);
+      const recreated = saved!.results[0]!;
+      expect(recreated.custom_marker_id).toBeTruthy();
+      expect(recreated.custom_marker_id).not.toBe(first);
+      expect((await save(false)).results[0]?.custom_marker_id).toBe(
+        recreated.custom_marker_id
+      );
+      await expect(
+        labResults.setLabMarkerName(user, 'hdl', original)
+      ).rejects.toMatchObject({ code: '23505' });
+    }
+  );
 
   it('retires only keyed empty reports, removes unkeyed empty reports and keeps live reports on upgrade', async () => {
     const user = await owner();
