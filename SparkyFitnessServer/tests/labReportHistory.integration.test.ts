@@ -69,6 +69,34 @@ describe.runIf(hasTestDatabase())('lab report history', () => {
   });
   const list = { offset: 0, limit: 10 };
 
+  it('rolls back a report edit when a built-in takes a proposed name', async () => {
+    const user = await owner();
+    const saved = await createLabReport(user, body());
+    await labResults.setLabMarkerName(user, 'hba1c', 'A1C (Quest)');
+    const edit = {
+      revision: 1,
+      results: [
+        { ...hdl, id: saved.results[0]!.id, value_numeric: 77 },
+        {
+          custom_marker_name: 'A1C (QUEST)',
+          unit: '%',
+          value_numeric: 5,
+          explicit_marker: true,
+        },
+      ],
+    };
+    await expect(
+      updateLabReport(user, saved.report.id, edit)
+    ).rejects.toMatchObject({
+      code: '23505',
+      position: 1,
+    });
+    expect(await getLabReport(user, saved.report.id)).toMatchObject({
+      report: { revision: 1 },
+      results: [hdl, ldl],
+    });
+  });
+
   it('keeps a deliberately recreated custom marker separate from a previous merge', async () => {
     const user = await owner();
     const custom = {

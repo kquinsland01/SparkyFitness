@@ -286,8 +286,8 @@ export const useImportLabReport = (owner: string) => {
 };
 
 export type LabReportSubmission = Parameters<typeof labApi.saveLabReport>[0];
-export const labReportStatus = (cause: unknown) =>
-  cause instanceof HttpApiError ? cause.status : undefined;
+export const labReportError = (cause: unknown) =>
+  cause instanceof HttpApiError ? cause : undefined;
 
 export const REPORT_PAGE_SIZE = 20;
 export const useLabReports = (offset: number, owner: string) =>

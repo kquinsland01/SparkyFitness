@@ -5,6 +5,13 @@ export class ValidationError extends Error {
   }
 }
 
+export class ReportMarkerNameTakenError extends Error {
+  readonly code = '23505';
+  constructor(readonly position: number) {
+    super('This name is already used for a built-in marker.');
+  }
+}
+
 export class UnknownLabMarkerError extends ValidationError {
   constructor(readonly position: number) {
     super('Unknown custom marker at results[' + position + ']');

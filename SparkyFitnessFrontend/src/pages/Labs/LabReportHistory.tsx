@@ -116,6 +116,8 @@ export function LabReportHistory({
 export function LabReportViewer({
   owner,
   writable,
+  catalogState,
+  retryCatalog,
   id,
   onClose,
   onMarker,
@@ -125,6 +127,8 @@ export function LabReportViewer({
   id: string;
   owner: string;
   writable: boolean;
+  catalogState: 'loading' | 'error' | 'ready';
+  retryCatalog: () => void;
   sex: LabSex | null;
   onClose: () => void;
   onMarker: (marker: string) => void;
@@ -136,6 +140,15 @@ export function LabReportViewer({
   const [failed, setFailed] = useState(false);
   const { data, isError } = useLabReport(id, owner, !deleting);
   const remove = useDeleteLabReport(owner);
+  // Report detail can be newer than a successfully cached marker list.
+  const missingMarker = data?.results.some(
+    (row) =>
+      row.custom_marker_id &&
+      !catalog.markers.some(
+        (marker) => marker.markerId === row.custom_marker_id
+      )
+  );
+  const catalogReady = catalogState === 'ready' && !missingMarker;
   if (edit)
     return (
       <LabReportEditor
@@ -256,12 +269,20 @@ export function LabReportViewer({
                 );
               })}
             </ul>
+            {writable && !catalogReady && catalogState !== 'loading' && (
+              <div role="alert">
+                {t('labs.loadFailed', 'Could not load your lab results.')}
+                <Button variant="link" onClick={retryCatalog}>
+                  {t('common.retry', 'Retry')}
+                </Button>
+              </div>
+            )}
             {writable && (
               <DialogFooter>
                 <Button variant="outline" onClick={() => setDeleting(data)}>
                   {t('labs.report.delete', 'Delete report')}
                 </Button>
-                <Button onClick={() => setEdit(data)}>
+                <Button disabled={!catalogReady} onClick={() => setEdit(data)}>
                   {t('labs.report.edit', 'Edit report')}
                 </Button>
               </DialogFooter>

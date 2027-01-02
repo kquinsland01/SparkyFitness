@@ -1,4 +1,4 @@
-import { ownerHeader } from '@/api/ownerHeaders';
+import { forProfile } from '@/utils/forProfile';
 import i18n from 'i18next';
 import { HttpApiError, apiCall } from '@/api/api';
 import {
@@ -42,7 +42,7 @@ export interface LabHistoryQuery {
 
 export const listLabMarkers = (owner: string): Promise<LabMarkerResponse[]> =>
   apiCall('/v2/lab-results/markers', {
-    headers: ownerHeader(owner),
+    headers: forProfile(owner),
     method: 'GET',
   });
 
@@ -51,7 +51,7 @@ export const listLatestLabResults = (
   owner: string
 ): Promise<LabResultResponse[]> =>
   apiCall('/v2/lab-results/latest', {
-    headers: ownerHeader(owner),
+    headers: forProfile(owner),
     method: 'GET',
   });
 
@@ -60,7 +60,7 @@ export const listLabResults = (
   owner: string
 ): Promise<LabResultResponse[]> =>
   apiCall('/v2/lab-results/entries', {
-    headers: ownerHeader(owner),
+    headers: forProfile(owner),
     method: 'GET',
     params: query,
   });
@@ -70,7 +70,7 @@ export const createLabResult = (
   owner: string
 ): Promise<LabResultResponse> =>
   apiCall('/v2/lab-results/entries', {
-    headers: ownerHeader(owner),
+    headers: forProfile(owner),
     method: 'POST',
     body,
   });
@@ -81,20 +81,20 @@ export const updateLabResult = (
   owner: string
 ): Promise<LabResultResponse> =>
   apiCall(`/v2/lab-results/entries/${id}`, {
-    headers: ownerHeader(owner),
+    headers: forProfile(owner),
     method: 'PUT',
     body,
   });
 
 export const deleteLabResult = (id: string, owner: string): Promise<void> =>
   apiCall(`/v2/lab-results/entries/${id}`, {
-    headers: ownerHeader(owner),
+    headers: forProfile(owner),
     method: 'DELETE',
   });
 
 export const deleteLabMarker = (id: string, owner: string): Promise<void> =>
   apiCall(`/v2/lab-results/markers/${id}`, {
-    headers: ownerHeader(owner),
+    headers: forProfile(owner),
     method: 'DELETE',
   });
 
@@ -104,7 +104,7 @@ export const updateLabMarker = (
   owner: string
 ): Promise<LabMarkerResponse> =>
   apiCall(`/v2/lab-results/markers/${id}`, {
-    headers: ownerHeader(owner),
+    headers: forProfile(owner),
     method: 'PUT',
     body,
     // The rename dialog shows a taken name inline.
@@ -116,7 +116,7 @@ export const listAllLabResults = (
   owner: string
 ): Promise<LabResultResponse[]> =>
   apiCall('/v2/lab-results/entries', {
-    headers: ownerHeader(owner),
+    headers: forProfile(owner),
     method: 'GET',
     params: { limit: LAB_HISTORY_LIMIT },
   });
@@ -126,7 +126,7 @@ export const mergeLabMarkers = (
   owner: string
 ): Promise<MergeLabMarkersResponse> =>
   apiCall('/v2/lab-results/markers/merge', {
-    headers: ownerHeader(owner),
+    headers: forProfile(owner),
     method: 'POST',
     body,
   });
@@ -135,7 +135,7 @@ export const listLabMarkerAliases = (
   owner: string
 ): Promise<LabMarkerAliasResponse[]> =>
   apiCall('/v2/lab-results/markers/aliases', {
-    headers: ownerHeader(owner),
+    headers: forProfile(owner),
     method: 'GET',
     // Only the import uses them, and works without them.
     suppressErrorToast: true,
@@ -145,7 +145,7 @@ export const listLabMarkerNames = (
   owner: string
 ): Promise<LabMarkerNameResponse[]> =>
   apiCall('/v2/lab-results/markers/names', {
-    headers: ownerHeader(owner),
+    headers: forProfile(owner),
     method: 'GET',
     // A server older than built-in names answers 404; the catalog names stay.
     suppressErrorToast: true,
@@ -157,7 +157,7 @@ export const setLabMarkerName = (
   owner: string
 ): Promise<LabMarkerNameResponse> =>
   apiCall(`/v2/lab-results/markers/names/${encodeURIComponent(markerKey)}`, {
-    headers: ownerHeader(owner),
+    headers: forProfile(owner),
     method: 'PUT',
     body: { display_name: displayName },
     // The rename dialog shows a taken name inline.
@@ -169,7 +169,7 @@ export const deleteLabMarkerName = (
   owner: string
 ): Promise<void> =>
   apiCall(`/v2/lab-results/markers/names/${encodeURIComponent(markerKey)}`, {
-    headers: ownerHeader(owner),
+    headers: forProfile(owner),
     method: 'DELETE',
   });
 
@@ -180,7 +180,7 @@ export const moveLabResult = (
   owner: string
 ): Promise<LabResultResponse> =>
   apiCall(`/v2/lab-results/entries/${id}`, {
-    headers: ownerHeader(owner),
+    headers: forProfile(owner),
     method: 'PUT',
     body: to.marker_key
       ? { marker_key: to.marker_key }
@@ -210,7 +210,7 @@ export const scanLabReport = async (
   try {
     started = labReportScanJobStartSchema.parse(
       await apiCall('/v2/lab-reports/scan-jobs', {
-        headers: ownerHeader(owner),
+        headers: forProfile(owner),
         method: 'POST',
         body: { document, mime_type: mimeType },
         // The import dialog reports a failure inline for the current report only.
@@ -220,7 +220,7 @@ export const scanLabReport = async (
   } catch (error) {
     if (error instanceof HttpApiError && error.status === 404) {
       return apiCall('/v2/lab-reports/scan', {
-        headers: ownerHeader(owner),
+        headers: forProfile(owner),
         method: 'POST',
         body: { document, mime_type: mimeType },
         suppressErrorToast: true,
@@ -241,7 +241,7 @@ export const scanLabReport = async (
       let raw: unknown;
       try {
         raw = await apiCall(`/v2/lab-reports/scan-jobs/${started.job_id}`, {
-          headers: ownerHeader(owner),
+          headers: forProfile(owner),
           method: 'GET',
           suppressErrorToast: true,
           signal: deadline.signal,
@@ -277,7 +277,7 @@ export const importLabReport = (
   owner: string
 ): Promise<ImportLabReportResponse> =>
   apiCall('/v2/lab-results/imports', {
-    headers: ownerHeader(owner),
+    headers: forProfile(owner),
     method: 'POST',
     body,
   });
@@ -286,7 +286,7 @@ export const deleteLabImports = (
   owner: string
 ): Promise<DeleteLabImportsResponse> =>
   apiCall('/v2/lab-results/imports', {
-    headers: ownerHeader(owner),
+    headers: forProfile(owner),
     method: 'DELETE',
   });
 
@@ -295,7 +295,7 @@ export const deleteBuiltinMarkerResults = (
   owner: string
 ): Promise<DeleteMarkerResultsResponse> =>
   apiCall('/v2/lab-results/entries', {
-    headers: ownerHeader(owner),
+    headers: forProfile(owner),
     method: 'DELETE',
     params: { markerKey },
   });
@@ -307,7 +307,7 @@ export const listLabReports = (
 ): Promise<LabReportSummary[] | null> =>
   apiCall('/v2/lab-results/reports', {
     suppress404Toast: true,
-    headers: ownerHeader(owner),
+    headers: forProfile(owner),
     method: 'GET',
     params: { offset, limit },
   });
@@ -317,7 +317,7 @@ export const getLabReport = (
   owner: string
 ): Promise<LabReportDetail> =>
   apiCall(`/v2/lab-results/reports/${id}`, {
-    headers: ownerHeader(owner),
+    headers: forProfile(owner),
     method: 'GET',
   });
 
@@ -332,7 +332,7 @@ export const saveLabReport = (
       ? `/v2/lab-results/reports/${request.id}`
       : '/v2/lab-results/reports',
     {
-      headers: ownerHeader(owner),
+      headers: forProfile(owner),
       method: request.id ? 'PUT' : 'POST',
       body: request.body,
     }
@@ -349,7 +349,7 @@ export const deleteLabReport = (
   owner: string
 ): Promise<void> =>
   apiCall(`/v2/lab-results/reports/${id}`, {
-    headers: ownerHeader(owner),
+    headers: forProfile(owner),
     method: 'DELETE',
     body: { revision },
   });

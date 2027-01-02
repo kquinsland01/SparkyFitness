@@ -14014,6 +14014,7 @@
       "removed": "Measurements to remove: {{total}}",
       "replace": "Changes to the lab or date apply to every measurement in this report.",
       "retry": "Could not load reports. Retry",
+      "nameTaken": "Measurement {{number}} uses a name reserved for a built-in marker. Choose that marker or change the name.",
       "copyReference": "Use previous reference {{range}}"
     },
     "add": "Add lab result",

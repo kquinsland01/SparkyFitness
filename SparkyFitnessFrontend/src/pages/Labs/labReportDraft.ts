@@ -16,6 +16,8 @@ export type ReportRow = {
   saved?: LabResultResponse;
   referenceSource?: LabResultResponse;
   marker: Choice | null;
+  changingMarker?: boolean;
+  unitEdited?: boolean;
   text: boolean;
   value: string;
   unit: string;
@@ -49,11 +51,7 @@ export function markerIdentity(marker: Choice, markers: LabMarker[] = []) {
       : 'new:' + marker.name.trim().toLowerCase();
 }
 
-export function defaultUnit(
-  pick: Choice,
-  markers: LabMarker[],
-  sex: LabSex | null
-) {
+function defaultUnit(pick: Choice, markers: LabMarker[], sex: LabSex | null) {
   const existing = markers.find((m) => m.id === markerIdentity(pick));
   if (existing) return existing.latest?.unit ?? existing.unit;
   const preset =
@@ -150,9 +148,36 @@ export function reportBounds(row: ReportRow) {
     : { low: '', high: '' };
 }
 
+export function chooseReportMarker(
+  row: ReportRow,
+  marker: Choice,
+  markers: LabMarker[],
+  sex: LabSex | null
+): Partial<ReportRow> {
+  const pick = { marker, changingMarker: false };
+  if (
+    row.marker &&
+    markerIdentity(row.marker, markers) === markerIdentity(marker, markers)
+  )
+    return pick;
+  // Picking a different marker must not relabel a number already entered.
+  // Bounds from the previous marker don't describe the new one.
+  return {
+    ...pick,
+    unit:
+      row.unitEdited || row.value.trim()
+        ? row.unit
+        : defaultUnit(marker, markers, sex),
+    referenceSource: undefined,
+    boundsUnit: undefined,
+    low: '',
+    high: '',
+  };
+}
+
 export function prepareRow(row: ReportRow) {
   const { marker, saved } = row;
-  if (!marker) return { error: 'marker' } as const;
+  if (!marker || row.changingMarker) return { error: 'marker' } as const;
   const numeric = row.text
     ? null
     : exactLabValue(row.value, saved?.value_numeric);
@@ -181,7 +206,7 @@ export function prepareRow(row: ReportRow) {
       value_numeric: numeric,
       value_text: row.text
         ? row.value.trim()
-        : saved?.value_numeric != null
+        : numeric !== null && numeric === saved?.value_numeric
           ? saved.value_text
           : null,
       unit: row.unit.trim(),

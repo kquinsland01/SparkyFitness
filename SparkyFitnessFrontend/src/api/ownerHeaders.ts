@@ -1,6 +1,4 @@
-/** Keep requests started from a particular profile bound to that profile. */
-export const ownerHeader = (owner: string) => ({
-  'x-on-behalf-of-user-id': owner,
-});
+import { forProfile } from '@/utils/forProfile';
+
 export const ownerHeaders = (owner?: string) =>
-  owner ? { headers: ownerHeader(owner) } : {};
+  owner ? { headers: forProfile(owner) } : {};

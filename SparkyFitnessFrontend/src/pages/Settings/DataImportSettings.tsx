@@ -110,7 +110,7 @@ const ImportLauncher = ({
 export const DataImportSettings = () => {
   const { t } = useTranslation();
   const { isShown, isEnabled } = useWebFeatures();
-  const { isActingOnBehalf } = useActiveUser();
+  const { activeUserId, isActingOnBehalf } = useActiveUser();
   // Cycle data is the owner's alone (#1819), so the import is offered only
   // to the owner, and only while cycle tracking is on.
   const showCycleImport = !isActingOnBehalf && isEnabled('cycle');
@@ -337,8 +337,10 @@ export const DataImportSettings = () => {
             {t('settings.dataImport.importButton', 'Import')}
           </Button>
         </div>
-        {clinicalImportOpen && (
+        {clinicalImportOpen && activeUserId && (
           <ClinicalRecordImportDialog
+            key={activeUserId}
+            owner={activeUserId}
             open={clinicalImportOpen}
             onOpenChange={setClinicalImportOpen}
             onImportComplete={() => {

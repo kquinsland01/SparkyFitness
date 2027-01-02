@@ -219,7 +219,7 @@ const ProfileLabs = ({
       </Button>
     );
   };
-  const loading = customMarkers.isLoading || latest.isLoading;
+  const loading = customMarkers.isPending || latest.isPending;
   // Built from empty data, a failed load would look like no results at all.
   const loadFailed = customMarkers.isError || latest.isError;
 
@@ -653,6 +653,11 @@ const ProfileLabs = ({
         <LabReportViewer
           owner={owner}
           writable={writable}
+          catalogState={loadFailed ? 'error' : loading ? 'loading' : 'ready'}
+          retryCatalog={() => {
+            void customMarkers.refetch();
+            void latest.refetch();
+          }}
           key={reportId}
           id={reportId}
           markers={markers}

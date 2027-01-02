@@ -1,4 +1,3 @@
-import { HttpApiError } from '@/api/api';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import * as labApi from '@/api/Labs/labResultsApi';
@@ -211,7 +210,8 @@ describe('Labs page', () => {
     await waitFor(() =>
       expect(api.updateLabResult).toHaveBeenLastCalledWith(
         linked.id,
-        expect.objectContaining({ report_revision: 2, value_numeric: 5.8 })
+        expect.objectContaining({ report_revision: 2, value_numeric: 5.8 }),
+        'u1'
       )
     );
   });
@@ -1123,6 +1123,221 @@ describe('grouped lab reports', () => {
     fireEvent.click(button('Save'));
     await waitFor(() => expect(api.saveLabReport).toHaveBeenCalledTimes(1));
   });
+  it.each([
+    { action: 'change', edits: ['5'], value: 5, qualifier: null },
+    { action: 'undo', edits: ['5', '2.0'], value: 2, qualifier: '<' },
+    { action: 'notes only', edits: [], value: 2, qualifier: '<' },
+  ])(
+    'keeps a report qualifier only with the original number ($action)',
+    async ({ edits, value, qualifier }) => {
+      api.getLabReport.mockResolvedValueOnce({
+        ...detail,
+        results: [{ ...detail.results[0]!, value_numeric: 2, value_text: '<' }],
+      });
+      renderPage();
+      fireEvent.mouseDown(
+        await screen.findByRole('tab', { name: 'By report' })
+      );
+      fireEvent.click(screen.getByRole('button', { name: /Test Lab/ }));
+      fireEvent.click(
+        await screen.findByRole('button', { name: 'Edit report' })
+      );
+      expect(screen.getByText('<')).toBeInTheDocument();
+      for (const edit of edits) change('Result', edit);
+      change('Notes', 'Reviewed');
+      if (qualifier) expect(screen.getByText(qualifier)).toBeInTheDocument();
+      else expect(screen.queryByText('<')).toBeNull();
+      fireEvent.click(button('Review report'));
+      expect(screen.getByText(qualifier ? '< 2 %' : '5 %')).toBeInTheDocument();
+      fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
+      await waitFor(() => expect(api.saveLabReport).toHaveBeenCalledTimes(1));
+      expect(
+        api.saveLabReport.mock.calls[0]?.[0].body.results[0]
+      ).toMatchObject({
+        value_numeric: value,
+        value_text: qualifier,
+        notes: 'Reviewed',
+      });
+    }
+  );
+  it.each(['HbA1c', 'Homocysteine'])(
+    'keeps the entered scale when choosing %s again or correcting the marker',
+    async (name) => {
+      await open();
+      change('Result', '34');
+      change('Unit', 'mmol/mol');
+      change('Low', '20');
+      change('High', '42');
+      fireEvent.click(button('Change'));
+      change('Search markers', name);
+      fireEvent.click(button(name === 'HbA1c' ? name : name + ' Custom'));
+      expect(screen.getByLabelText('Unit')).toHaveValue('mmol/mol');
+      const same = name === 'HbA1c';
+      expect(screen.getByLabelText('Low')).toHaveValue(same ? '20' : '');
+      expect(screen.getByLabelText('High')).toHaveValue(same ? '42' : '');
+      fireEvent.click(button('Review report'));
+      expect(screen.getByText('34 mmol/mol')).toBeInTheDocument();
+      fireEvent.click(button('Save'));
+      await waitFor(() => expect(api.saveLabReport).toHaveBeenCalledTimes(1));
+      expect(
+        api.saveLabReport.mock.calls[0]?.[0].body.results[0]
+      ).toMatchObject({
+        unit: 'mmol/mol',
+        value_numeric: 34,
+        ref_range_low: same ? 20 : null,
+        ref_range_high: same ? 42 : null,
+      });
+    }
+  );
+
+  it.each([false, true])(
+    'only replaces an untouched default unit on an empty row (typed %s)',
+    async (typed) => {
+      await open();
+      change('Result', '');
+      if (typed) change('Unit', '% ');
+      fireEvent.click(button('Change'));
+      change('Search markers', 'Homocysteine');
+      fireEvent.click(button('Homocysteine Custom'));
+      expect(screen.getByLabelText('Unit')).toHaveValue(
+        typed ? '% ' : 'umol/L'
+      );
+    }
+  );
+
+  it.each([false, true])(
+    'allows remapping a reserved name without losing other rows (editing %s)',
+    async (editing) => {
+      if (editing) {
+        renderPage();
+        fireEvent.mouseDown(
+          await screen.findByRole('tab', { name: 'By report' })
+        );
+        fireEvent.click(screen.getByRole('button', { name: /Test Lab/ }));
+        fireEvent.click(
+          await screen.findByRole('button', { name: 'Edit report' })
+        );
+      } else await open();
+      change('Notes', 'keep me');
+      fireEvent.click(button('Add another measurement'));
+      change('Search markers', 'Panel A');
+      fireEvent.click(button('Add "Panel A" as a new marker'));
+      fireEvent.change(screen.getAllByLabelText('Result')[1]!, {
+        target: { value: '17' },
+      });
+      api.saveLabReport.mockRejectedValueOnce(
+        new HttpApiError('Reserved', 400, 'LAB_MARKER_NAME_TAKEN', {
+          position: 1,
+        })
+      );
+      fireEvent.click(button('Review report'));
+      fireEvent.click(button('Save'));
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        'Measurement 2 uses a name reserved'
+      );
+      expect(screen.getAllByLabelText('Notes')[0]).toHaveValue('keep me');
+      fireEvent.click(
+        screen.getAllByRole('button', { name: 'Change' }).at(-1)!
+      );
+      change('Search markers', 'Homocysteine');
+      fireEvent.click(button('Homocysteine Custom'));
+      fireEvent.click(button('Review report'));
+      fireEvent.click(button('Save'));
+      await waitFor(() => expect(api.saveLabReport).toHaveBeenCalledTimes(2));
+      expect(api.saveLabReport.mock.calls[1]?.[0].body.results).toMatchObject([
+        { notes: 'keep me' },
+        { custom_marker_id: customMarker().id, value_numeric: 17 },
+      ]);
+    }
+  );
+
+  it.each([false, true])(
+    'requires confirmation of the current duplicate rows before retrying an unchanged request (previously confirmed %s)',
+    async (previouslyConfirmed) => {
+      await open();
+      const count = previouslyConfirmed ? 2 : 1;
+      for (let i = 1; i <= count; i++) {
+        fireEvent.click(button('Add another measurement'));
+        change('Search markers', 'Homocysteine');
+        fireEvent.click(button('Homocysteine Custom'));
+        fireEvent.change(screen.getAllByLabelText('Result')[i]!, {
+          target: { value: String(i) },
+        });
+      }
+      fireEvent.click(button('Add another measurement'));
+      change('Search markers', 'Panel B');
+      fireEvent.click(button('Add "Panel B" as a new marker'));
+      fireEvent.change(screen.getAllByLabelText('Result')[count + 1]!, {
+        target: { value: '17' },
+      });
+      fireEvent.click(button('Review report'));
+      if (previouslyConfirmed)
+        fireEvent.click(screen.getByLabelText(/I know what/));
+      api.listLabMarkers.mockResolvedValue([customMarker({ name: 'Panel B' })]);
+      api.saveLabReport.mockRejectedValueOnce(new Error('Network error'));
+      fireEvent.click(button('Save'));
+      expect(
+        await screen.findByRole('button', { name: 'Retry' })
+      ).toBeDisabled();
+      const confirm = screen.getByLabelText(/I know what/);
+      expect(confirm).not.toBeChecked();
+      expect(confirm).toBeEnabled();
+      fireEvent.click(confirm);
+      fireEvent.click(button('Retry'));
+      await waitFor(() => expect(api.saveLabReport).toHaveBeenCalledTimes(2));
+      expect(api.saveLabReport.mock.calls[1]).toEqual(
+        api.saveLabReport.mock.calls[0]
+      );
+    }
+  );
+
+  it.each(['failed', 'outdated'])(
+    'requires a complete marker catalog and checks repeated custom measurements after retry (%s)',
+    async (catalog) => {
+      const custom = customMarker();
+      api.getLabReport.mockResolvedValueOnce({
+        ...detail,
+        results: [
+          {
+            ...detail.results[0]!,
+            marker_key: null,
+            custom_marker_id: custom.id,
+          },
+        ],
+      });
+      let fail!: (reason: Error) => void;
+      if (catalog === 'outdated') api.listLabMarkers.mockResolvedValueOnce([]);
+      else
+        api.listLabMarkers.mockReturnValueOnce(
+          new Promise((_, reject) => {
+            fail = reject;
+          })
+        );
+      renderPage();
+      fireEvent.mouseDown(
+        await screen.findByRole('tab', { name: 'By report' })
+      );
+      fireEvent.click(screen.getByRole('button', { name: /Test Lab/ }));
+      expect(
+        await screen.findByRole('button', { name: 'Edit report' })
+      ).toBeDisabled();
+      if (catalog === 'failed') fail(new Error('offline'));
+      fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+      await waitFor(() => expect(button('Edit report')).toBeEnabled());
+      fireEvent.click(button('Edit report'));
+      fireEvent.click(button('Add another measurement'));
+      change('Search markers', custom.name);
+      fireEvent.click(button(custom.name + ' Custom'));
+      fireEvent.change(screen.getAllByLabelText('Result')[1]!, {
+        target: { value: '17' },
+      });
+      fireEvent.click(button('Review report'));
+      expect(button('Save')).toBeDisabled();
+      fireEvent.click(screen.getByLabelText(/I know what/));
+      expect(button('Save')).toBeEnabled();
+    }
+  );
+
   it('binds unitless report bounds on blur, not on the first keystroke', async () => {
     api.getLabReport.mockResolvedValueOnce({
       ...detail,

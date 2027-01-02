@@ -1,6 +1,9 @@
 import type { PoolClient } from 'pg';
 import { labReportOriginSchema } from '@workspace/shared';
-import { UnknownLabMarkerError } from '../utils/errors.js';
+import {
+  ReportMarkerNameTakenError,
+  UnknownLabMarkerError,
+} from '../utils/errors.js';
 import {
   withClient,
   withTransaction,
@@ -160,14 +163,19 @@ async function lockLabMarkers(
 async function lockAndCheckCustomMarkerName(
   client: TransactionClient,
   userId: string,
-  name: string
+  name: string,
+  reportPosition?: number
 ): Promise<void> {
   await lockLabMarkers(client, userId);
   const taken = await client.query(
     'SELECT 1 FROM lab_marker_names WHERE user_id = $1 AND lower(display_name) = lower($2)',
     [userId, name]
   );
-  if (taken.rowCount) throw nameTakenError(name);
+  if (taken.rowCount) {
+    if (reportPosition !== undefined)
+      throw new ReportMarkerNameTakenError(reportPosition);
+    throw nameTakenError(name);
+  }
 }
 
 export async function createLabMarker(
@@ -556,7 +564,8 @@ export async function insertResult(
       await lockAndCheckCustomMarkerName(
         client,
         userId,
-        data.custom_marker_name
+        data.custom_marker_name,
+        group?.position
       );
     // Created with the result, so a failed save leaves no empty marker.
     customMarkerId = await findOrCreateMarker(

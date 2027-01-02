@@ -28,14 +28,14 @@ import { Label } from '@/components/ui/label';
 import { usePreferences } from '@/contexts/PreferencesContext';
 import {
   useSaveLabReport,
-  labReportStatus,
+  labReportError,
   type LabReportSubmission as Submission,
 } from '@/hooks/Labs/useLabResults';
 import { generateClientId } from '@/utils/generateClientId';
 import {
   copyReference,
   previousReference,
-  defaultUnit,
+  chooseReportMarker,
   markerIdentity,
   newRow,
   prepareRow,
@@ -82,7 +82,7 @@ export default function LabReportEditor({
       : [newRow(initial)]
   );
   const [submitted, setSubmitted] = useState<Submission | null>(null);
-  const [confirmed, setConfirmed] = useState(false);
+  const [confirmedRows, setConfirmedRows] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [stale, setStale] = useState(false);
   const [uncertain, setUncertain] = useState(false);
@@ -100,6 +100,12 @@ export default function LabReportEditor({
   const duplicates = new Set(
     identities.filter((id, i) => id && identities.indexOf(id) !== i)
   );
+  // A catalog refresh can resolve a new name to an existing custom ID.
+  // Confirmation only covers the rows and identities the user reviewed.
+  const repeatedRows = JSON.stringify(
+    identities.map((id) => (duplicates.has(id) ? id : null))
+  );
+  const confirmed = confirmedRows === repeatedRows;
   const prepared = rows.map(prepareRow);
   const patch = (i: number, change: Partial<ReportRow>) => {
     setRows((prev) =>
@@ -165,7 +171,7 @@ export default function LabReportEditor({
       }
       setSubmitted({ body: parsed.data });
     }
-    setConfirmed(false);
+    setConfirmedRows(null);
   };
   const submit = async () => {
     if (
@@ -181,7 +187,8 @@ export default function LabReportEditor({
       await save.mutateAsync(submitted);
       onClose();
     } catch (cause) {
-      const status = labReportStatus(cause);
+      const failure = labReportError(cause);
+      const status = failure?.status;
       if (status === 409 || status === 404 || status === 403) {
         setStale(true);
         setError(
@@ -203,11 +210,23 @@ export default function LabReportEditor({
         !uncertain
       ) {
         setSubmitted(null);
+        const data = failure?.data;
+        const position =
+          data && typeof data === 'object' && 'position' in data
+            ? data.position
+            : undefined;
         setError(
-          t(
-            'labs.report.invalid',
-            'Check the measurements, units and collection details.'
-          )
+          failure?.code === 'LAB_MARKER_NAME_TAKEN' &&
+            typeof position === 'number'
+            ? t(
+                'labs.report.nameTaken',
+                'Measurement {{number}} uses a name reserved for a built-in marker. Choose that marker or change the name.',
+                { number: position + 1 }
+              )
+            : t(
+                'labs.report.invalid',
+                'Check the measurements, units and collection details.'
+              )
         );
       } else {
         // Retrying an unknown outcome must use the same key and exact payload.
@@ -358,9 +377,11 @@ export default function LabReportEditor({
                   <label className="flex items-center gap-2">
                     <input
                       type="checkbox"
-                      disabled={save.isPending || uncertain || stale}
+                      disabled={save.isPending || stale}
                       checked={confirmed}
-                      onChange={(e) => setConfirmed(e.target.checked)}
+                      onChange={(e) =>
+                        setConfirmedRows(e.target.checked ? repeatedRows : null)
+                      }
                     />
                     {t(
                       'labs.report.keepDuplicates',
@@ -424,11 +445,11 @@ export default function LabReportEditor({
                         {row.marker && <MarkerKind kind={row.marker.kind} />}
                       </strong>
                       <div className="ml-auto flex items-center">
-                        {row.marker && !row.saved && (
+                        {row.marker && !row.saved && !row.changingMarker && (
                           <Button
                             variant="ghost"
                             size="sm"
-                            onClick={() => change({ marker: null })}
+                            onClick={() => change({ changingMarker: true })}
                           >
                             {t('labs.changeMarker', 'Change')}
                           </Button>
@@ -453,19 +474,12 @@ export default function LabReportEditor({
                         )}
                       </div>
                     </div>
-                    {!row.marker ? (
+                    {!row.marker || row.changingMarker ? (
                       <LabMarkerSearch
                         markers={markers}
                         labels={labels}
                         onChoose={(marker) =>
-                          change({
-                            marker,
-                            unit: defaultUnit(marker, markers, sex),
-                            referenceSource: undefined,
-                            boundsUnit: undefined,
-                            low: '',
-                            high: '',
-                          })
+                          change(chooseReportMarker(row, marker, markers, sex))
                         }
                       />
                     ) : (
@@ -475,8 +489,8 @@ export default function LabReportEditor({
                           value={row.fasting ?? null}
                           onChange={(fasting) => change({ fasting })}
                         />
-                        {!row.text && row.saved?.value_text && (
-                          <span>{row.saved.value_text}</span>
+                        {!row.text && prepared[i]?.result?.value_text && (
+                          <span>{prepared[i]?.result?.value_text}</span>
                         )}
                         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                           <Label className="grid gap-2">
@@ -504,7 +518,12 @@ export default function LabReportEditor({
                                 )
                                   change({ boundsUnit: row.unit.trim() });
                               }}
-                              onChange={(e) => change({ unit: e.target.value })}
+                              onChange={(e) =>
+                                change({
+                                  unit: e.target.value,
+                                  unitEdited: true,
+                                })
+                              }
                             />
                           </Label>
                           <label className="col-span-2 flex items-center gap-2 text-sm sm:col-span-1 sm:mt-5">

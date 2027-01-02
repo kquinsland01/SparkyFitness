@@ -3,7 +3,10 @@ import { vi, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import express from 'express';
 import { v4 as uuidv4 } from 'uuid';
-import { UnknownLabMarkerError } from '../utils/errors.js';
+import {
+  ReportMarkerNameTakenError,
+  UnknownLabMarkerError,
+} from '../utils/errors.js';
 import errorHandler from '../middleware/errorHandler.js';
 import labResultRoutes from '../routes/v2/labResultRoutes.js';
 import * as reports from '../models/labReportRepository.js';
@@ -650,6 +653,28 @@ describe('POST /api/v2/lab-results/reports', () => {
       .expect(400);
     expect(labRepo.createLabReport).not.toHaveBeenCalled();
   });
+  it('identifies a correctable marker name without signaling a stale revision', async () => {
+    vi.mocked(labRepo.createLabReport).mockRejectedValueOnce(
+      new ReportMarkerNameTakenError(0)
+    );
+    const res = await request(app)
+      .post(path)
+      .send({
+        ...body,
+        results: [
+          {
+            custom_marker_name: 'Reserved',
+            explicit_marker: true,
+            value_numeric: 5,
+          },
+        ],
+      })
+      .expect(400);
+    expect(res.body).toMatchObject({
+      code: 'LAB_MARKER_NAME_TAKEN',
+      position: 0,
+    });
+  });
   it('returns the row of an unavailable custom marker', async () => {
     vi.mocked(labRepo.createLabReport).mockRejectedValueOnce(
       new UnknownLabMarkerError(0)
@@ -734,6 +759,28 @@ describe('report history', () => {
         .expect(400);
     }
     await request(app).delete(path).send({}).expect(400);
+  });
+  it('identifies a correctable marker name without signaling a stale revision', async () => {
+    vi.mocked(reports.updateLabReport).mockRejectedValueOnce(
+      new ReportMarkerNameTakenError(0)
+    );
+    const res = await request(app)
+      .put(path)
+      .send({
+        ...body,
+        results: [
+          {
+            custom_marker_name: 'Reserved',
+            explicit_marker: true,
+            value_numeric: 5,
+          },
+        ],
+      })
+      .expect(400);
+    expect(res.body).toMatchObject({
+      code: 'LAB_MARKER_NAME_TAKEN',
+      position: 0,
+    });
   });
   it('can retain legacy numeric and text values and returns a stale edit conflict', async () => {
     const edit = {
