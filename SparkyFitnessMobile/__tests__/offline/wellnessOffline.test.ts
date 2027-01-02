@@ -756,6 +756,162 @@ describe('offline water pairing', () => {
     expect(await rows()).toMatchObject([
       { status: 'pending', payload: { fields: { weight: 83 } } },
     ]);
+    await drainOutbox('manual');
+    expect(
+      mock(upsertCheckIn).mock.calls.map(([request]) => request.weight)
+    ).toEqual([80, 84, 82, 83]);
+    expect(await rows()).toHaveLength(0);
+  });
+
+  it.each([false, true])(
+    'does not replay the last confirmed reading when a waist edit arrives during upload (multiple %s)',
+    async (multiple) => {
+      mock(upsertCheckIn).mockRejectedValue(offline());
+      if (multiple) await saveCheckIn({ entryDate: DAY, weight: 80 });
+      await saveCheckIn({
+        entryDate: DAY,
+        weight: 82,
+        bodyWaterPercentage: 50,
+      });
+      mock(upsertCheckIn)
+        .mockReset()
+        .mockImplementation(async ({ weight }) => {
+          if (weight === 82) await saveCheckIn({ entryDate: DAY, waist: 90 });
+          return {};
+        });
+      await drainOutbox('manual');
+      expect(await rows()).toMatchObject([
+        {
+          status: 'pending',
+          payload: {
+            fields: { weight: 82, bodyWaterPercentage: 50, waist: 90 },
+          },
+        },
+      ]);
+      await drainOutbox('manual');
+      expect(
+        mock(upsertCheckIn).mock.calls.map(([request]) => request)
+      ).toEqual([
+        ...(multiple ? [{ entryDate: DAY, weight: 80 }] : []),
+        { entryDate: DAY, weight: 82, bodyWaterPercentage: 50 },
+        { entryDate: DAY, waist: 90 },
+      ]);
+      expect(await rows()).toHaveLength(0);
+    }
+  );
+
+  it('does not send a zero body fat placeholder after confirming an in-flight weight', async () => {
+    mock(upsertCheckIn).mockRejectedValue(offline());
+    await saveCheckIn({ entryDate: DAY, weight: 82 });
+    mock(upsertCheckIn)
+      .mockReset()
+      .mockImplementationOnce(async () => {
+        await saveCheckIn({ entryDate: DAY, bodyFatPercentage: 0 });
+        return {};
+      });
+    await drainOutbox('manual');
+    await drainOutbox('manual');
+    expect(mock(upsertCheckIn).mock.calls.map(([req]) => req)).toEqual([
+      { entryDate: DAY, weight: 82 },
+    ]);
+    expect(await rows()).toHaveLength(0);
+  });
+
+  it('keeps saved values under placeholder zeros in the offline day overlay', async () => {
+    mock(upsertCheckIn).mockRejectedValue(offline());
+    const saved = { entry_date: DAY, weight: 80, body_fat_percentage: 20 };
+    const edit = {
+      entryDate: DAY,
+      weight: 0,
+      bodyFatPercentage: 0,
+      bodyWaterPercentage: 0,
+    };
+    await expect(saveCheckIn(edit, saved)).resolves.toMatchObject({
+      ...saved,
+      body_water_percentage: 0,
+    });
+    mock(fetchMeasurements).mockResolvedValue(saved);
+    await expect(readCheckInDay(DAY)).resolves.toMatchObject({
+      ...saved,
+      body_water_percentage: 0,
+    });
+    mock(upsertCheckIn).mockReset().mockResolvedValue({});
+    await drainOutbox('manual');
+    expect(mock(upsertCheckIn).mock.calls.map(([req]) => req)).toEqual([
+      { entryDate: DAY, bodyWaterPercentage: 0 },
+    ]);
+  });
+
+  it('retains an intentional repeat while checkpointing an identical in-flight edit', async () => {
+    mock(upsertCheckIn).mockRejectedValue(offline());
+    const edit = { entryDate: DAY, weight: 80 };
+    await saveCheckIn(edit);
+    mock(upsertCheckIn)
+      .mockReset()
+      .mockImplementationOnce(async () => {
+        await saveCheckIn(edit);
+        return {};
+      })
+      .mockResolvedValue({});
+    await drainOutbox('manual');
+    await drainOutbox('manual');
+    expect(mock(upsertCheckIn).mock.calls.map(([req]) => req)).toEqual([
+      edit,
+      edit,
+    ]);
+    expect(await rows()).toHaveLength(0);
+  });
+
+  it.each([
+    [{ weight: 0 }, { weight: 82 }, [{ weight: 82 }]],
+    [{ weight: 0, waist: 90 }, { weight: 82 }, [{ weight: 82, waist: 90 }]],
+    [{ weight: 82 }, { weight: 0, waist: 90 }, [{ weight: 82, waist: 90 }]],
+    [
+      { weight: 0, bodyWaterPercentage: 0 },
+      { weight: null },
+      [{ bodyWaterPercentage: 0 }, { weight: null }],
+    ],
+  ] as const)(
+    'omits a placeholder without losing real readings %j then %j',
+    async (first, second, expected) => {
+      mock(upsertCheckIn).mockRejectedValue(offline());
+      await saveCheckIn({ entryDate: DAY, ...first });
+      await saveCheckIn({ entryDate: DAY, ...second });
+      mock(upsertCheckIn)
+        .mockReset()
+        .mockImplementation(async (req) => {
+          if (req.weight === 0 && Object.keys(req).length === 2)
+            throw new ApiError(
+              'bad',
+              400,
+              'At least one measurement is required.'
+            );
+          return {};
+        });
+      await drainOutbox('manual');
+      expect(await rows()).toHaveLength(0);
+      expect(mock(upsertCheckIn).mock.calls.map(([req]) => req)).toEqual(
+        expected.map((edit) => ({ entryDate: DAY, ...edit }))
+      );
+    }
+  );
+
+  it('filters zero placeholders already persisted by an older queue', async () => {
+    mock(upsertCheckIn).mockRejectedValue(offline());
+    await saveCheckIn({ entryDate: DAY, weight: 82 });
+    await db.run('UPDATE outbox SET payload = ?', [
+      JSON.stringify({
+        entryDate: DAY,
+        fields: { weight: 82 },
+        readings: [{ weight: 0 }, { weight: 82 }],
+      }),
+    ]);
+    mock(upsertCheckIn).mockReset().mockResolvedValue({});
+    await drainOutbox('manual');
+    expect(mock(upsertCheckIn).mock.calls.map(([req]) => req)).toEqual([
+      { entryDate: DAY, weight: 82 },
+    ]);
+    expect(await rows()).toHaveLength(0);
   });
 
   it('keeps the original pairing and resumes after the last confirmed edit', async () => {

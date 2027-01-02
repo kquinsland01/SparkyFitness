@@ -228,12 +228,27 @@ function mergeEntry(waiting: unknown, next: unknown): unknown {
   };
 }
 
-function checkInReadings({ fields, readings }: CheckInPayload) {
-  if (readings) return readings;
-  const { weight, bodyWaterPercentage } = fields;
-  return weight === undefined && bodyWaterPercentage === undefined
-    ? []
-    : [{ weight, bodyWaterPercentage }];
+// Match the check-in API: zero weight and body fat are placeholders, null is an
+// explicit clear. Never let a placeholder become a request on its own.
+export function withoutCheckInPlaceholders(
+  fields: CheckInFields
+): CheckInFields {
+  if (fields.weight !== 0 && fields.bodyFatPercentage !== 0) return fields;
+  const copy = { ...fields };
+  if (copy.weight === 0) delete copy.weight;
+  if (copy.bodyFatPercentage === 0) delete copy.bodyFatPercentage;
+  return copy;
+}
+
+export function checkInReadings({ fields, readings }: CheckInPayload) {
+  // An empty list means the weight and water were already confirmed.
+  // Keep fields intact for display while other edits are pending.
+  return (readings ?? [fields]).flatMap((patch) => {
+    const { weight, bodyWaterPercentage } = withoutCheckInPlaceholders(patch);
+    return weight === undefined && bodyWaterPercentage === undefined
+      ? []
+      : [{ weight, bodyWaterPercentage }];
+  });
 }
 
 // The server pairs a percentage with the weight at that save (or the
@@ -244,7 +259,10 @@ function mergeCheckIn(waiting: unknown, next: unknown): CheckInPayload {
   const readings = [...checkInReadings(previous), ...checkInReadings(update)];
   return {
     entryDate: update.entryDate,
-    fields: { ...previous.fields, ...update.fields },
+    fields: {
+      ...withoutCheckInPlaceholders(previous.fields),
+      ...withoutCheckInPlaceholders(update.fields),
+    },
     ...(previous.readings || readings.length > 1 ? { readings } : {}),
   };
 }
