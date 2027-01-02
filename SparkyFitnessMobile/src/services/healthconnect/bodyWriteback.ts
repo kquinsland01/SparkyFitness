@@ -4,7 +4,7 @@ import {
   deferBodyReading,
 } from '../shared/bodyWritebackRecovery';
 import { trackedInsert } from './trackedInsert';
-import { hasLegacyExports } from '../shared/writebackTracking';
+import { hasLegacyExports, recordIds } from '../shared/writebackTracking';
 import type { WritebackAccount } from '../shared/writebackAccount';
 import { readForDuplicateCheck } from './duplicateCheck';
 import {
@@ -158,13 +158,36 @@ export const bodyValueFromRecord = (
 const DAY_MS = 86_400_000;
 const OFFSET_MARGIN = 18 * 3_600_000;
 
-/** Values other apps recorded on the day, never this write-back's own. */
-const otherAppValues = async (
+// A reinstall can leave Sparky records in Health Connect without the local
+// deletion handles. The client ID identifies a metric and day, never a profile.
+// Use an exact weight match to avoid another copy, never to recover ownership.
+const matchingWeightId = (
+  rec: Record<string, unknown>,
+  date: string,
+  weight: number,
+  measuredAt?: Date
+): string | null => {
+  const id = (rec.metadata as { clientRecordId?: unknown })?.clientRecordId;
+  const prefix = `${BODY_CLIENT_RECORD_PREFIX}weight-${date}-`;
+  return typeof id === 'string' &&
+    id.startsWith(prefix) &&
+    /^\d+$/.test(id.slice(prefix.length)) &&
+    (!measuredAt ||
+      Date.parse(bodyReadingTime(rec)?.timestamp ?? '') ===
+        measuredAt.getTime()) &&
+    bodyValueFromRecord('weight', rec)?.toFixed(4) === weight.toFixed(4)
+    ? id
+    : null;
+};
+
+const duplicateCandidates = async (
   metric: HealthConnectBodyMetricId,
   date: string,
   start: number,
+  target: number,
   measuredAt?: Date
-): Promise<number[]> => {
+) => {
+  const weightIds: string[] = [];
   const startTime = new Date(start).toISOString();
   const endTime = new Date(start + DAY_MS + 2 * OFFSET_MARGIN).toISOString();
   const values: number[] = [];
@@ -179,9 +202,15 @@ const otherAppValues = async (
       pageToken,
     });
     for (const rec of page.records as unknown as Record<string, unknown>[]) {
+      if (isOwnWrittenBodyRecord(rec)) {
+        if (metric === 'weight') {
+          const id = matchingWeightId(rec, date, target, measuredAt);
+          if (id) weightIds.push(id);
+        }
+        continue;
+      }
       const reading = bodyReadingTime(rec);
       if (
-        isOwnWrittenBodyRecord(rec) ||
         !reading ||
         (reading.date !== date &&
           Date.parse(reading.timestamp) !== measuredAt?.getTime())
@@ -192,7 +221,7 @@ const otherAppValues = async (
     }
     pageToken = page.pageToken || undefined;
   } while (pageToken);
-  return values;
+  return { otherApp: matchesOtherAppValue(metric, target, values), weightIds };
 };
 
 const capitalized = (metric: string) =>
@@ -272,51 +301,54 @@ export const writeBodyMetricForDate = async (
       key,
       firstReading
     );
-  const records: HealthConnectRecord[] = [];
-  if (value !== null && time !== null) {
+  let candidates: { otherApp: boolean; weightIds: string[] } | undefined;
+  if (value !== null && time !== null && canReadOthers) {
     // Only an edit to a completed export needs a deferred marker. A first
     // attempt has no previous export, and an interrupted write must stay
     // interrupted even if its duplicate check fails again.
-    if (canReadOthers && stored && stored !== 'none' && !deferred)
+    if (stored && stored !== 'none' && !deferred)
       await saveHealthPreference(key, DEFERRED_BODY_PREFIX + stored);
     // The bridge exposes no first-grant timestamp. Only the last 30 days
     // are guaranteed readable without history access after a re-grant.
     const start = Date.parse(`${date}T00:00:00Z`) - OFFSET_MARGIN;
     const requiresHistory = isRecovery && start < now.getTime() - 30 * DAY_MS;
-    let duplicate = false;
-    if (canReadOthers) {
-      const values = await readForDuplicateCheck(
-        RECORD_TYPE[metric],
-        () => otherAppValues(metric, date, start, measuredAt),
-        requiresHistory
-      ).catch(async (error: unknown) => {
-        // A first reading may leave the rolling window tomorrow. The planner
-        // cannot reserve an untracked day or one it missed during an index
-        // outage. Recheck consent before leaving a retry for either case.
-        if (firstReading && preferenceKey && account.current()) {
-          try {
-            await reserveExport();
-          } catch {
-            // Preserve the native error so quota exhaustion still stops sync.
-            addLog(`${label}: could not confirm retry reservation`, 'ERROR');
-          }
+    candidates = await readForDuplicateCheck(
+      RECORD_TYPE[metric],
+      () => duplicateCandidates(metric, date, start, value, measuredAt),
+      requiresHistory
+    ).catch(async (error: unknown) => {
+      // A first reading may leave the rolling window tomorrow. The planner
+      // cannot reserve an untracked day or one it missed during an index
+      // outage. Recheck consent before leaving a retry for either case.
+      if (firstReading && preferenceKey && account.current()) {
+        try {
+          await reserveExport();
+        } catch {
+          // Preserve the native error so quota exhaustion still stops sync.
+          addLog(`${label}: could not confirm retry reservation`, 'ERROR');
         }
-        throw error;
-      });
-      duplicate = matchesOtherAppValue(metric, value, values);
-    }
-    if (duplicate) {
-      addLog(`${label}: another app has the same value — skipped`, 'INFO');
-    } else {
-      records.push(bodyValueToRecord(metric, date, value, time, version));
-    }
+      }
+      throw error;
+    });
   }
 
   if (!(await reserveExport())) return;
 
-  const previous =
+  const previous = recordIds(
     (await loadHealthPreference<string[]>(account.key(idsKey(metric, date)))) ??
-    [];
+      []
+  );
+  const records: HealthConnectRecord[] = [];
+  if (value !== null && time !== null) {
+    if (
+      candidates?.otherApp ||
+      candidates?.weightIds.some((id) => !previous.includes(id))
+    ) {
+      addLog(`${label}: matching record already exists — skipped`, 'INFO');
+    } else {
+      records.push(bodyValueToRecord(metric, date, value, time, version));
+    }
+  }
   if (previous.length > 0) {
     account.check();
     await deleteRecordsByUuids(RECORD_TYPE[metric], [], previous);
