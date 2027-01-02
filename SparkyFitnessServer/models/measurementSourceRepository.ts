@@ -1,6 +1,7 @@
 import type { PoolClient } from 'pg';
 import type { TransactionClient } from '../db/clientScope.js';
 import {
+  canReplaceMeasurement,
   isUserOriginatedSource,
   MAX_MEASUREMENT_SOURCE_LENGTH,
   measurementSourceKey,
@@ -8,15 +9,46 @@ import {
 } from '@workspace/shared';
 import { getClient } from '../db/poolManager.js';
 
-/** The source of each value of one check-in row, by column name. */
-export type CheckInSources = Record<string, string>;
+/** The source and optional measurement instant of one check-in field. */
+export interface ReadingSource {
+  source: string | null;
+  measuredAt?: Date | null;
+}
 
-/** The select-list item that adds `sources` to rows of `check_in_measurements`. */
+type CheckInSources = Record<string, ReadingSource>;
+
+/** Manual edits win even without a ranking. Only weight uses measurement
+ * order to break ties in priority. A timed reading beats a date-only one.
+ * Equal instants can be corrections, so allow a replacement in that case. */
+export function canReplaceCheckIn(
+  priority: string[],
+  field: string,
+  current: ReadingSource | undefined,
+  incoming: ReadingSource
+): boolean {
+  if (!current?.source || isUserOriginatedSource(incoming.source)) return true;
+  if (isUserOriginatedSource(current.source)) return false;
+  if (!canReplaceMeasurement(priority, current.source, incoming.source))
+    return false;
+  if (
+    field !== 'weight' ||
+    !current.measuredAt ||
+    !canReplaceMeasurement(priority, incoming.source, current.source)
+  )
+    return true;
+  return !!incoming.measuredAt && incoming.measuredAt <= current.measuredAt;
+}
+
+/** Add per-field sources and known measurement times to range responses. */
 export const CHECK_IN_SOURCES_SQL = `(
   SELECT jsonb_object_agg(s.field, s.source)
   FROM check_in_measurement_sources s
   WHERE s.check_in_measurement_id = check_in_measurements.id
-) AS sources`;
+) AS sources, (
+  SELECT jsonb_object_agg(s.field, s.measured_at)
+  FROM check_in_measurement_sources s
+  WHERE s.check_in_measurement_id = check_in_measurements.id AND s.measured_at IS NOT NULL
+) AS measured_at`;
 
 /** The select-list item that adds the weight's `source` to those rows. */
 export const WEIGHT_SOURCE_SQL = `(
@@ -68,25 +100,24 @@ export async function getCheckInSourcesWithClient(
     check_in_measurement_id: string;
     field: string;
     source: string;
+    measured_at: Date | null;
   }>(
-    `SELECT check_in_measurement_id, field, source
+    `SELECT check_in_measurement_id, field, source, measured_at
      FROM check_in_measurement_sources
      WHERE check_in_measurement_id = ANY($1::uuid[])`,
     [checkInIds]
   );
   for (const row of result.rows) {
     const sources = byId.get(row.check_in_measurement_id) ?? {};
-    sources[row.field] = row.source;
+    sources[row.field] = { source: row.source, measuredAt: row.measured_at };
     byId.set(row.check_in_measurement_id, sources);
   }
   return byId;
 }
 
-export interface CheckInSourceWrite {
+export interface CheckInSourceWrite extends ReadingSource {
   checkInId: string;
   field: string;
-  /** Null when the value was cleared: an empty field has no source. */
-  source: string | null;
 }
 
 /** Records who wrote each value, in the same transaction as the values. */
@@ -100,17 +131,18 @@ export async function recordCheckInSourcesWithClient(
   if (recorded.length > 0) {
     await client.query(
       `INSERT INTO check_in_measurement_sources
-         (check_in_measurement_id, user_id, field, source)
-       SELECT u.check_in_measurement_id, $1, u.field, u.source
-       FROM unnest($2::uuid[], $3::text[], $4::text[])
-         AS u(check_in_measurement_id, field, source)
+         (check_in_measurement_id, user_id, field, source, measured_at)
+       SELECT u.check_in_measurement_id, $1, u.field, u.source, u.measured_at
+       FROM unnest($2::uuid[], $3::text[], $4::text[], $5::timestamptz[])
+         AS u(check_in_measurement_id, field, source, measured_at)
        ON CONFLICT (check_in_measurement_id, field) DO UPDATE
-       SET source = EXCLUDED.source, recorded_at = now()`,
+       SET source = EXCLUDED.source, measured_at = EXCLUDED.measured_at, recorded_at = now()`,
       [
         userId,
         recorded.map((write) => write.checkInId),
         recorded.map((write) => write.field),
         recorded.map((write) => write.source),
+        recorded.map((write) => write.measuredAt ?? null),
       ]
     );
   }

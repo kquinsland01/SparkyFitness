@@ -1,3 +1,4 @@
+import measurementRepository from '../models/measurementRepository.js';
 import { vi, beforeEach, describe, expect, it } from 'vitest';
 import { instantHourMinuteWithOffset } from '@workspace/shared';
 import exerciseRepository from '../models/exercise.js';
@@ -6,11 +7,14 @@ import activityDetailsRepository from '../models/activityDetailsRepository.js';
 import sleepRepository from '../models/sleepRepository.js';
 import {
   processFitbitActivities,
+  processFitbitWeight,
   processFitbitSleep,
 } from '../integrations/fitbit/fitbitDataProcessor.js';
 
 vi.mock('../config/logging.js', () => ({ log: vi.fn() }));
-vi.mock('../models/measurementRepository.js', () => ({ default: {} }));
+vi.mock('../models/measurementRepository.js', () => ({
+  default: { upsertCheckInMeasurements: vi.fn() },
+}));
 vi.mock('../models/exercise.js', () => ({
   default: {
     findExerciseByNameAndUserId: vi.fn(),
@@ -35,6 +39,24 @@ vi.mock('../models/activityDetailsRepository.js', () => ({
 
 const UID = 'user-1';
 const CID = 'user-1';
+
+it('uses the Fitbit clock on the measurement day, including seconds', async () => {
+  const date = '2026-07-15';
+  await processFitbitWeight(
+    UID,
+    CID,
+    { weight: [{ date, time: '07:15:42', weight: 80 }] },
+    'America/Los_Angeles'
+  );
+  expect(measurementRepository.upsertCheckInMeasurements).toHaveBeenCalledWith(
+    UID,
+    CID,
+    date,
+    { weight: 80 },
+    'Fitbit',
+    new Date('2026-07-15T14:15:42Z')
+  );
+});
 
 describe('processFitbitActivities duration units', () => {
   beforeEach(() => {

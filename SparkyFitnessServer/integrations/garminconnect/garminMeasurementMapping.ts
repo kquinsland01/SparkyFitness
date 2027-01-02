@@ -1,3 +1,4 @@
+import { localMeasurementTime } from '../../utils/measurementTime.js';
 import moment from 'moment';
 import { BLOOD_PRESSURE_CATEGORIES } from '@workspace/shared';
 
@@ -14,6 +15,7 @@ export interface ProcessedGarminHealthMeasurement {
   type: string;
   value: unknown;
   date: string;
+  timestamp?: string;
   source: 'garmin';
   dataType: string;
   measurementType: string;
@@ -562,7 +564,8 @@ export function parseGarminBloodPressure(
  * Extracts and maps raw health and wellness metrics into structured measurement records.
  */
 export function parseGarminHealthMeasurements(
-  healthData: Record<string, unknown> | null | undefined
+  healthData: Record<string, unknown> | null | undefined,
+  zone = 'UTC'
 ): ProcessedGarminHealthMeasurement[] {
   if (!healthData || typeof healthData !== 'object') return [];
 
@@ -599,6 +602,14 @@ export function parseGarminHealthMeasurements(
           }
           continue;
         }
+        const timestamp =
+          metric === 'body_composition'
+            ? localMeasurementTime(
+                calendarDate,
+                entryRecord.localTime,
+                zone
+              )?.toISOString()
+            : undefined;
         for (const key in entryRecord) {
           if (key === 'date') continue;
           let mapping = garminMeasurementMapping[key];
@@ -625,6 +636,8 @@ export function parseGarminHealthMeasurements(
               value,
               date: calendarDate,
               source: 'garmin',
+              ...(timestamp &&
+                mapping.targetType === 'check_in' && { timestamp }),
               dataType: mapping.dataType,
               measurementType: mapping.measurementType,
             });

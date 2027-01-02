@@ -28,6 +28,8 @@ export const checkInMeasurementsResponseSchema = checkInMeasurementsSchema
     // The source of each value, by column name. A column left out, or null for
     // the whole row, means the source is unknown.
     sources: z.record(z.string(), z.string()).nullish(),
+    // Actual measurement instants only, keyed like sources. Older servers omit this.
+    measured_at: z.record(z.string(), z.string()).nullish(),
   })
   .omit({
     created_at: true,

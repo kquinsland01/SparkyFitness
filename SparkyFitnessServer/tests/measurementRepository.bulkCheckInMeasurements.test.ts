@@ -124,6 +124,7 @@ describe('measurementRepository.bulkUpsertCheckInMeasurements', () => {
         ['ci-1', 'ci-1'],
         ['steps', 'weight'],
         [winner, 'Garmin'],
+        [null, null],
       ]);
     }
   );
@@ -318,14 +319,29 @@ describe('measurementRepository.bulkUpsertCheckInMeasurements', () => {
           rows: [{ measurement_source_priority: ['Withings', 'Fitbit'] }],
         };
       }
-      if (text.includes('AND weight > 0')) {
+      if (text.includes('SELECT * FROM check_in_measurements')) {
         return {
           rows: [
-            { entry_date: '2025-02-01', weight: '90', source: 'manual' },
-            { entry_date: '2025-02-02', weight: '70', source: 'Fitbit' },
+            { entry_date: '2025-02-01', weight: '90', id: 'm1' },
+            { entry_date: '2025-02-02', weight: '70', id: 'm2' },
           ],
         };
       }
+      if (text.includes('FROM check_in_measurement_sources'))
+        return {
+          rows: [
+            {
+              check_in_measurement_id: 'm1',
+              field: 'weight',
+              source: 'manual',
+            },
+            {
+              check_in_measurement_id: 'm2',
+              field: 'weight',
+              source: 'Fitbit',
+            },
+          ],
+        };
       return { rows: [] };
     });
     const seen: unknown[] = [];
@@ -362,8 +378,41 @@ describe('measurementRepository.bulkUpsertCheckInMeasurements', () => {
     expect(
       statements.findIndex((text: string) => text.includes('advisory'))
     ).toBeLessThan(
-      statements.findIndex((text: string) => text.includes('AND weight > 0'))
+      statements.findIndex((text: string) =>
+        text.includes('SELECT * FROM check_in_measurements')
+      )
     );
+  });
+
+  it('keeps the earlier weight in the batch alongside the last independent metric', async () => {
+    const entryDate = '2026-07-07';
+    const early = new Date(entryDate + 'T06:00:00Z');
+    const late = new Date(entryDate + 'T17:00:00Z');
+    mockClient.query.mockImplementation(async (text: string) => ({
+      rows: text.includes('INSERT INTO check_in_measurements')
+        ? [{ id: 'id', entry_date: entryDate }]
+        : [],
+    }));
+    await measurementRepository.bulkUpsertCheckInMeasurements('user', 'user', [
+      {
+        entryDate,
+        source: 'Fitbit',
+        measurements: { weight: 80, body_fat_percentage: 23 },
+        measuredAt: early,
+      },
+      {
+        entryDate,
+        source: 'Fitbit',
+        measurements: { weight: 82, body_fat_percentage: 22 },
+        measuredAt: late,
+      },
+    ]);
+    expect(findCall('INSERT INTO check_in_measurements')?.text).toContain(
+      "'80', '22'"
+    );
+    expect(
+      findCall('INSERT INTO check_in_measurement_sources')?.values?.[4]
+    ).toEqual([early, late]);
   });
 
   it('rolls back the transaction and rethrows when a write fails', async () => {

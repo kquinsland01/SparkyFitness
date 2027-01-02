@@ -1,3 +1,4 @@
+import { measurementTime } from '../utils/measurementTime.js';
 import { assertSleepStageCount } from '../utils/sleepStageLimits.js';
 import {
   checkInWeight,
@@ -831,7 +832,7 @@ function bodyWaterFromWeight(
 // Shared batched write for the check-in family (steps/weight/body_fat/height):
 // all valid records go through one bulkUpsertCheckInMeasurements call (one
 // client + one transaction), with same-date records merged server-side
-// (highest steps, last eligible value for each other column).
+// (highest steps, earliest equally ranked timed weight).
 /**
  * Sources whose BMR is a running daily total rather than a rate, so a value read
  * before the day ends is only part of it.
@@ -1080,7 +1081,12 @@ const checkInHandleBatch: HandleBatchFn = async (entries, ctx) => {
       const written = await measurementRepository.bulkUpsertCheckInMeasurements(
         ctx.userId,
         ctx.actingUserId,
-        writes.map(({ index: _index, ...write }) => write)
+        writes.map(({ index, ...write }) => ({
+          ...write,
+          measuredAt: measurementTime(
+            entries[index].entry.timestamp ?? entries[index].entry.date
+          ),
+        }))
       );
       writes.forEach((write, position) => {
         // Already answered while converting: nothing was written for it.
@@ -1089,7 +1095,7 @@ const checkInHandleBatch: HandleBatchFn = async (entries, ctx) => {
           written?.[position] === null
             ? {
                 status: 'skipped',
-                reason: 'A higher-ranked source already has this for the day.',
+                reason: 'Another reading takes precedence for this day.',
               }
             : { status: 'success', data: written?.[position] };
       });

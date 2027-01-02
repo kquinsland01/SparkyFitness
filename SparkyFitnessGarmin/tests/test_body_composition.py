@@ -27,6 +27,7 @@ class BodyCompositionRecordTests(unittest.TestCase):
             # Synced as part of the next day: the calendar date must still win.
             body_composition_record(entry, "2026-12-02"),
             {
+                "localTime": "18:06:07.000",
                 "date": "2026-12-01",
                 "weight": 77.25,
                 "body_fat_percentage": 15.8,

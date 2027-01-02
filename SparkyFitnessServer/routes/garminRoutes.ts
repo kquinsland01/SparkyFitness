@@ -1,3 +1,4 @@
+import { loadUserTimezone } from '../utils/timezoneLoader.js';
 import { resolveMockDataOptions } from '../utils/mockDataOptions.js';
 import express from 'express';
 import { z } from 'zod';
@@ -393,7 +394,10 @@ router.post(
               )) ?? [];
           }
           processedHealthData.push(
-            ...parseGarminHealthMeasurements(measurementData)
+            ...parseGarminHealthMeasurements(
+              measurementData,
+              await loadUserTimezone(userId)
+            )
           );
           log(
             'info',

@@ -3905,10 +3905,10 @@
     },
     "measurementSources": {
       "title": "Measurement Sources",
-      "description": "With ranking on, when two sources record the same body measurement or daily Active Calories, the higher one is kept, and your own entries always come first. Steps keep the highest total either way.",
+      "description": "Your own body measurements always come first. Rank sources to prefer one app over another for body measurements and daily Active Calories. For equally ranked weights, the earliest timed reading wins. Steps keep the highest total.",
       "rank": "Rank sources",
       "unranked": "not ranked yet",
-      "off": "Off: the last source to sync is kept.",
+      "off": "Off: synced sources have equal priority.",
       "moveUp": "Move {{source}} up",
       "moveDown": "Move {{source}} down",
       "saved": "Source order saved.",

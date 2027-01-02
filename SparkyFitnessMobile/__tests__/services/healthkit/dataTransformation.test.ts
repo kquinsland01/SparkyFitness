@@ -155,6 +155,21 @@ describe('transformHealthRecords', () => {
   });
 
   describe('Weight records', () => {
+    test.each([
+      [new Date('2026-10-04T07:00:00Z'), '2026-10-04T07:00:00.000Z'],
+      ['2026-10-04T07:00:00-07:00', '2026-10-04T07:00:00-07:00'],
+      ['2026-10-04', undefined],
+    ] as const)(
+      'preserves only explicit weigh-in instants (%s)',
+      (time, timestamp) => {
+        const [result] = transformHealthRecords(
+          [{ time, weight: { inKilograms: 80 } }],
+          { recordType: 'Weight', unit: 'kg', type: 'weight' }
+        );
+        expect((result as { timestamp?: string }).timestamp).toBe(timestamp);
+      }
+    );
+
     test('extracts value from record.weight.inKilograms', () => {
       const records = [
         {

@@ -36,6 +36,24 @@ describe('Garmin daily calorie measurement mapping', () => {
 });
 
 describe('parseGarminHealthMeasurements', () => {
+  it('resolves local weigh-ins without making up a time for daily summaries', () => {
+    const day = '2026-12-01';
+    const [timed, untimed] = parseGarminHealthMeasurements(
+      {
+        body_composition: [
+          { date: day, weight: 80, localTime: '18:06:07.000' },
+          { date: day, weight: 81 },
+        ],
+      },
+      'Australia/Perth'
+    );
+    expect(timed).toMatchObject({
+      date: day,
+      timestamp: '2026-12-01T10:06:07.000Z',
+    });
+    expect(untimed).not.toHaveProperty('timestamp');
+  });
+
   it('ignores zero values for water, weight, and body_fat_percentage', () => {
     const rawData = {
       hydration: [{ date: '2026-09-14', hydration: 0 }],

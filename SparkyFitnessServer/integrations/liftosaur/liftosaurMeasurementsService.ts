@@ -214,6 +214,7 @@ export async function importMeasurementsFromLiftosaur(
     type: string;
     value: number;
     date: string;
+    timestamp: string;
     source: string;
     dataType: string;
     measurementType: string;
@@ -253,6 +254,7 @@ export async function importMeasurementsFromLiftosaur(
                 type: def.field,
                 value: parsed,
                 date: dateStr,
+                timestamp: new Date(itemMs).toISOString(),
                 source: LIFTOSAUR_SOURCE,
                 dataType: 'numeric',
                 measurementType: def.unit,

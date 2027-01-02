@@ -6,6 +6,7 @@ export const checkInMeasurementSourcesSchema = z.object({
   field: z.string(),
   source: z.string(),
   recorded_at: z.date(),
+  measured_at: z.date().nullable(),
 });
 
 export type CheckInMeasurementSources = z.infer<

@@ -1887,6 +1887,22 @@ const options = {
             id: { type: 'string', format: 'uuid' },
             user_id: { type: 'string', format: 'uuid' },
             entry_date: { type: 'string', format: 'date' },
+            sources: {
+              type: 'object',
+              nullable: true,
+              readOnly: true,
+              description:
+                'Source of each saved field in a check-in range response.',
+              additionalProperties: { type: 'string' },
+            },
+            measured_at: {
+              type: 'object',
+              nullable: true,
+              readOnly: true,
+              description:
+                'Measurement times by field in a check-in range response. Missing when the time is unknown.',
+              additionalProperties: { type: 'string', format: 'date-time' },
+            },
             weight: { type: 'number', nullable: true },
             neck: { type: 'number', nullable: true },
             waist: { type: 'number', nullable: true },

@@ -287,7 +287,17 @@ const VALUE_TRANSFORMERS: Record<string, ValueTransformer> = {
   Weight: (rec) => {
     const value = extractNestedValue(rec, 'weight', 'inKilograms');
     const date = getDateString(rec.time);
-    return value !== null && date ? { value, date } : null;
+    if (value === null || !date) return null;
+    // Keep HealthKit's measurement instant alongside its existing diary day.
+    // A date-only string has no known measurement time.
+    const timestamp =
+      rec.time instanceof Date
+        ? rec.time.toISOString()
+        : typeof rec.time === 'string' &&
+            /T.*(?:Z|[+-]\d\d:\d\d)$/.test(rec.time)
+          ? rec.time
+          : undefined;
+    return { value, date, timestamp };
   },
 
   Height: (rec) => {

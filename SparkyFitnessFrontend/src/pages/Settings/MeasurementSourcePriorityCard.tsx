@@ -67,7 +67,7 @@ const MeasurementSourcePriorityCard = () => {
         <CardDescription>
           {t(
             'settings.measurementSources.description',
-            'With ranking on, when two sources record the same body measurement or daily Active Calories, the higher one is kept, and your own entries always come first. Steps keep the highest total either way.'
+            'Your own body measurements always come first. Rank sources to prefer one app over another for body measurements and daily Active Calories. For equally ranked weights, the earliest timed reading wins. Steps keep the highest total.'
           )}
         </CardDescription>
       </CardHeader>
@@ -147,7 +147,7 @@ const MeasurementSourcePriorityCard = () => {
           <p className="text-sm text-muted-foreground">
             {t(
               'settings.measurementSources.off',
-              'Off: the last source to sync is kept.'
+              'Off: synced sources have equal priority.'
             )}
           </p>
         )}

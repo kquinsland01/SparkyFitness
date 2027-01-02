@@ -301,9 +301,9 @@ export function parseGoogleTakeoutFiles(
   const rawHydrationMlByDay = new Map<string, number>();
   const derivedHydrationMlByDay = new Map<string, number>();
 
-  const latestWeightByDay = new Map<
+  const firstWeightByDay = new Map<
     string,
-    { ts: number; kg: number; iso: string }
+    { ts?: number; kg: number; iso?: string }
   >();
   const latestBodyFatByDay = new Map<
     string,
@@ -413,9 +413,9 @@ export function parseGoogleTakeoutFiles(
           } else if (dataType === 'weight') {
             const kg = fpVal ?? intVal ?? map.weight;
             if (typeof kg === 'number' && kg > 0 && kg < 500) {
-              const prev = latestWeightByDay.get(day);
-              if (!prev || startMs >= prev.ts) {
-                latestWeightByDay.set(day, { ts: startMs, kg, iso: startIso });
+              const prev = firstWeightByDay.get(day);
+              if (prev?.ts === undefined || startMs <= prev.ts) {
+                firstWeightByDay.set(day, { ts: startMs, kg, iso: startIso });
               }
             }
           } else if (dataType === 'body.fat.percentage') {
@@ -893,13 +893,11 @@ export function parseGoogleTakeoutFiles(
             Number.isFinite(weightKg) &&
             weightKg > 0 &&
             weightKg < 500 &&
-            !latestWeightByDay.has(day)
+            !firstWeightByDay.has(day)
           ) {
-            latestWeightByDay.set(day, {
-              ts: Date.parse(`${day}T12:00:00Z`),
-              kg: weightKg,
-              iso: `${day}T12:00:00Z`,
-            });
+            // A CSV average has no measurement time. A real reading
+            // takes precedence regardless of archive order.
+            firstWeightByDay.set(day, { kg: weightKg });
           }
         }
       } else {
@@ -935,7 +933,6 @@ export function parseGoogleTakeoutFiles(
           value: Math.round(steps),
           unit: 'count',
           date: day,
-          timestamp: `${day}T12:00:00Z`,
           source: GOOGLE_TAKEOUT_SOURCE,
         },
       });
@@ -995,7 +992,7 @@ export function parseGoogleTakeoutFiles(
   }
 
   // Materialize measurements (weight, body fat, height, bmr)
-  for (const [day, v] of latestWeightByDay) {
+  for (const [day, v] of firstWeightByDay) {
     records.push({
       category: 'measurements',
       date: day,
@@ -1004,7 +1001,7 @@ export function parseGoogleTakeoutFiles(
         value: Math.round(v.kg * 100) / 100,
         unit: 'kg',
         date: day,
-        timestamp: v.iso,
+        ...(v.iso && { timestamp: v.iso }),
         source: GOOGLE_TAKEOUT_SOURCE,
       },
     });

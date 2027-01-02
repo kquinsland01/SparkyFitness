@@ -180,7 +180,16 @@ def body_composition_record(entry, current_date):
     day. `calendarDate` is already the day it belongs to. Falls back to the day
     being synced, which is what get_body_composition was asked for.
     """
+    local_ms = entry.get("date")
+    clock = {}
+    # Garmin encodes wall time as if UTC. Pass the clock separately so the
+    # server can resolve it in the user's zone without moving calendarDate.
+    if isinstance(local_ms, (int, float)) and 0 < local_ms < 253402300800000:
+        clock["localTime"] = datetime.fromtimestamp(
+            local_ms / 1000, timezone.utc
+        ).strftime("%H:%M:%S.%f")[:-3]
     return {
+        **clock,
         "date": entry.get("calendarDate") or current_date,
         "weight": safe_convert(entry.get("weight"), grams_to_kg),
         "body_fat_percentage": entry.get("bodyFat"),

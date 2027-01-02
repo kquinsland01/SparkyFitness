@@ -5,7 +5,11 @@ import fitbitDataProcessor from '../integrations/fitbit/fitbitDataProcessor.js';
 import { getSystemClient } from '../db/poolManager.js';
 import { loadRawBundle } from '../utils/diagnosticLogger.js';
 import { loadUserTimezone } from '../utils/timezoneLoader.js';
-import { todayInZone, addDays } from '@workspace/shared';
+import { todayInZone, addDays, isValidTimeZone } from '@workspace/shared';
+
+function measurementZone(zone: unknown, fallback: string) {
+  return typeof zone === 'string' && isValidTimeZone(zone) ? zone : fallback;
+}
 
 /**
  * Orchestrate a full Fitbit data sync for a user
@@ -64,6 +68,7 @@ async function syncFitbitData(
     try {
       // 1. Extract Unit Preferences and Timezone from Profil/Responses if available
       const profileResponse = responses['raw_profile']?.data;
+      const bodyZone = measurementZone(profileResponse?.user?.timezone, tz);
       const timezoneOffset = profileResponse?.user?.offsetFromUTCMillis || 0;
       const recordUtcOffsetMinutes: number | null =
         typeof profileResponse?.user?.offsetFromUTCMillis === 'number'
@@ -95,13 +100,15 @@ async function syncFitbitData(
         await fitbitDataProcessor.processFitbitWeight(
           userId,
           userId,
-          responses['raw_weight'].data
+          responses['raw_weight'].data,
+          bodyZone
         );
       if (responses['raw_body_fat'])
         await fitbitDataProcessor.processFitbitBodyFat(
           userId,
           userId,
-          responses['raw_body_fat'].data
+          responses['raw_body_fat'].data,
+          bodyZone
         );
       if (responses['raw_spo2'])
         await fitbitDataProcessor.processFitbitSpO2(
@@ -223,6 +230,7 @@ async function syncFitbitData(
       userId,
       accessToken
     );
+    const bodyZone = measurementZone(profileData?.user?.timezone, tz);
     const timezoneOffset = profileData?.user?.offsetFromUTCMillis || 0;
     const recordUtcOffsetMinutes: number | null =
       typeof profileData?.user?.offsetFromUTCMillis === 'number'
@@ -427,12 +435,18 @@ async function syncFitbitData(
     if (stepsData)
       await fitbitDataProcessor.processFitbitSteps(userId, userId, stepsData);
     if (weightData)
-      await fitbitDataProcessor.processFitbitWeight(userId, userId, weightData);
+      await fitbitDataProcessor.processFitbitWeight(
+        userId,
+        userId,
+        weightData,
+        bodyZone
+      );
     if (bodyFatData)
       await fitbitDataProcessor.processFitbitBodyFat(
         userId,
         userId,
-        bodyFatData
+        bodyFatData,
+        bodyZone
       );
     if (spo2Data)
       await fitbitDataProcessor.processFitbitSpO2(userId, userId, spo2Data);
