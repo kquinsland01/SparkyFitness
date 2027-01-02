@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import '@testing-library/jest-dom';
 import * as labApi from '@/api/Labs/labResultsApi';
 import { HttpApiError } from '@/api/api';
@@ -874,8 +880,13 @@ describe('Labs page', () => {
         first(await screen.findAllByRole('button', { name: 'Edit' }))
       );
       const field = screen.getByLabelText('Result', { exact: true });
+      const editor = within(screen.getAllByRole('dialog').at(-1)!);
+      expect(editor.getByText('<')).toBeVisible();
       fireEvent.change(field, { target: { value: '5' } });
+      expect(editor.queryByText('<')).not.toBeInTheDocument();
       fireEvent.change(field, { target: { value: final } });
+      if (clear) expect(editor.queryByText('<')).not.toBeInTheDocument();
+      else expect(editor.getByText('<')).toBeVisible();
       fireEvent.click(screen.getByRole('button', { name: 'Save' }));
       await waitFor(() => expect(api.updateLabResult).toHaveBeenCalledTimes(1));
       const body = first(api.updateLabResult.mock.calls)[1];
@@ -921,9 +932,12 @@ describe('Labs page', () => {
       first(await screen.findAllByRole('button', { name: 'Edit' }))
     );
 
+    const editor = within(screen.getAllByRole('dialog').at(-1)!);
+    expect(editor.getByText('Negative')).toBeVisible();
     fireEvent.change(screen.getByLabelText('Result', { exact: true }), {
       target: { value: '0.2' },
     });
+    expect(editor.queryByText('Negative')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(() => expect(api.updateLabResult).toHaveBeenCalledTimes(1));
@@ -1371,6 +1385,55 @@ describe('grouped lab reports', () => {
       ref_range_high: null,
     });
   });
+  it.each(['keep', 'change', 'add'])(
+    'allows an existing future date only for saved measurements (%s)',
+    async (action) => {
+      const imported = {
+        ...report,
+        origin: 'imported' as const,
+        collected_on: '2999-06-10',
+      };
+      api.listLabReports.mockResolvedValue([
+        { ...imported, result_count: 1, marker_ids: ['hba1c'] },
+      ]);
+      api.getLabReport.mockResolvedValue({
+        report: imported,
+        results: [
+          {
+            ...detail.results[0]!,
+            entry_date: imported.collected_on,
+            source: 'report',
+          },
+        ],
+      });
+      renderPage();
+      fireEvent.mouseDown(
+        await screen.findByRole('tab', { name: 'By report' })
+      );
+      fireEvent.click(screen.getByRole('button', { name: /Test Lab/ }));
+      fireEvent.click(
+        await screen.findByRole('button', { name: 'Edit report' })
+      );
+      change('Lab', 'Updated Lab');
+      if (action === 'change') change('Collection date', '2999-06-11');
+      if (action === 'add') fireEvent.click(button('Add another measurement'));
+      fireEvent.click(button('Review report'));
+      if (action !== 'keep') {
+        expect(screen.getByText(/Enter a valid collection date/)).toBeVisible();
+        expect(api.saveLabReport).not.toHaveBeenCalled();
+        return;
+      }
+      fireEvent.click(button('Save'));
+      await waitFor(() => expect(api.saveLabReport).toHaveBeenCalledTimes(1));
+      const saved = first(api.saveLabReport.mock.calls)[0];
+      expect(saved).toMatchObject({
+        id,
+        body: { revision: 3, lab_name: 'Updated Lab' },
+      });
+      expect(saved.body.entry_date).toBeUndefined();
+    }
+  );
+
   it('opens the full report, retains row identities and does not retry a stale revision', async () => {
     api.saveLabReport.mockRejectedValueOnce(new HttpApiError('Stale', 409));
     renderPage();

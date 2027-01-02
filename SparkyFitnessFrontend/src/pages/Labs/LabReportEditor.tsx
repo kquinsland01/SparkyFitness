@@ -93,6 +93,11 @@ export default function LabReportEditor({
       (saved) => !rows.some((row) => row.saved?.id === saved.id)
     ) ?? [];
   const changedDay = !!original && date !== (original.collected_on ?? '');
+  // An import may have an unknown day or one ahead of the current timezone.
+  // Only a new date or a new measurement needs a day we can use today.
+  const preserveDay =
+    !!original && !changedDay && rows.every((row) => row.saved);
+  const today = todayInZone(timezone);
   const changedLab = !!original && lab.trim() !== (original.lab_name ?? '');
   const identities = rows.map((r) =>
     r.marker ? markerIdentity(r.marker, markers) : null
@@ -116,14 +121,7 @@ export default function LabReportEditor({
   const review = () => {
     setError('');
     setAttempted(true);
-    const preserveUnknown =
-      original?.collected_on === null &&
-      !date &&
-      rows.every((row) => row.saved);
-    if (
-      !preserveUnknown &&
-      (!isDayString(date) || date > todayInZone(timezone))
-    ) {
+    if (!preserveDay && (!isDayString(date) || date > todayInZone(timezone))) {
       setError(
         t(
           'labs.report.invalidDate',
@@ -141,7 +139,7 @@ export default function LabReportEditor({
       return;
     }
     const payload = {
-      entry_date: date || undefined,
+      entry_date: preserveDay ? undefined : date,
       collected_time: time || null,
       lab_name: original && !changedLab ? undefined : lab.trim() || null,
       results: prepared.map((r) => r.result),
@@ -406,7 +404,7 @@ export default function LabReportEditor({
                   {t('labs.report.date', 'Collection date')}
                   <Input
                     type="date"
-                    max={todayInZone(timezone)}
+                    max={preserveDay && date > today ? date : today}
                     value={date}
                     onChange={(e) => setDate(e.target.value)}
                   />
