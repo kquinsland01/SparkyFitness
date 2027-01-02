@@ -39,6 +39,7 @@ import {
   removeEntry,
 } from '../../src/offline/medicationOffline';
 import {
+  CHECK_IN_UPSERT,
   doseEntityId,
   MEDICATION_DOSE_SET,
   MEDICATION_PRN_LOG,
@@ -800,13 +801,43 @@ describe('offline water pairing', () => {
     }
   );
 
+  it.each([
+    { weight: 0 },
+    { bodyFatPercentage: 0 },
+    { weight: 0, bodyFatPercentage: 0, waist: undefined },
+  ])('rejects a placeholder-only save before queueing %j', async (fields) => {
+    mock(upsertCheckIn).mockRejectedValue(offline());
+    await expect(saveCheckIn({ entryDate: DAY, ...fields })).rejects.toThrow(
+      'At least one measurement'
+    );
+    expect(mock(upsertCheckIn)).not.toHaveBeenCalled();
+    expect(await rows()).toHaveLength(0);
+    await saveCheckIn({ entryDate: DAY, weight: 82 });
+    expect(await rows()).toMatchObject([
+      { payload: { fields: { weight: 82 } } },
+    ]);
+  });
+
+  it('rejects a negative weight before it can block a later offline correction', async () => {
+    mock(upsertCheckIn).mockRejectedValue(offline());
+    await expect(saveCheckIn({ entryDate: DAY, weight: -1 })).rejects.toThrow(
+      'Weight must be a positive number.'
+    );
+    expect(mock(upsertCheckIn)).not.toHaveBeenCalled();
+    expect(await rows()).toHaveLength(0);
+  });
+
   it('does not send a zero body fat placeholder after confirming an in-flight weight', async () => {
     mock(upsertCheckIn).mockRejectedValue(offline());
     await saveCheckIn({ entryDate: DAY, weight: 82 });
     mock(upsertCheckIn)
       .mockReset()
       .mockImplementationOnce(async () => {
-        await saveCheckIn({ entryDate: DAY, bodyFatPercentage: 0 });
+        // Simulate a legacy producer. New saves reject placeholder-only edits.
+        await queueWellness(CHECK_IN_UPSERT, DAY, DAY, {
+          entryDate: DAY,
+          fields: { bodyFatPercentage: 0 },
+        });
         return {};
       });
     await drainOutbox('manual');
@@ -863,6 +894,12 @@ describe('offline water pairing', () => {
   });
 
   it.each([
+    [{ weight: -1 }, { weight: 82 }, [{ weight: 82 }]],
+    [
+      { weight: -1, bodyWaterPercentage: 50 },
+      { weight: null },
+      [{ bodyWaterPercentage: 50 }, { weight: null }],
+    ],
     [{ weight: 0 }, { weight: 82 }, [{ weight: 82 }]],
     [{ weight: 0, waist: 90 }, { weight: 82 }, [{ weight: 82, waist: 90 }]],
     [{ weight: 82 }, { weight: 0, waist: 90 }, [{ weight: 82, waist: 90 }]],
@@ -872,10 +909,14 @@ describe('offline water pairing', () => {
       [{ bodyWaterPercentage: 0 }, { weight: null }],
     ],
   ] as const)(
-    'omits a placeholder without losing real readings %j then %j',
+    'omits a placeholder or corrected invalid weight without losing readings %j then %j',
     async (first, second, expected) => {
       mock(upsertCheckIn).mockRejectedValue(offline());
-      await saveCheckIn({ entryDate: DAY, ...first });
+      // The first edit may already be on disk from an earlier version.
+      await queueWellness(CHECK_IN_UPSERT, DAY, DAY, {
+        entryDate: DAY,
+        fields: first,
+      });
       await saveCheckIn({ entryDate: DAY, ...second });
       mock(upsertCheckIn)
         .mockReset()

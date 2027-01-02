@@ -243,8 +243,16 @@ export function withoutCheckInPlaceholders(
 export function checkInReadings({ fields, readings }: CheckInPayload) {
   // An empty list means the weight and water were already confirmed.
   // Keep fields intact for display while other edits are pending.
+  // Older forms could queue a negative weight. Once corrected or cleared in
+  // the latest fields, it must not block replay of the correction or water.
+  const hasValidWeightEdit = fields.weight === null || (fields.weight ?? 0) > 0;
   return (readings ?? [fields]).flatMap((patch) => {
-    const { weight, bodyWaterPercentage } = withoutCheckInPlaceholders(patch);
+    const { weight: rawWeight, bodyWaterPercentage } =
+      withoutCheckInPlaceholders(patch);
+    const weight =
+      hasValidWeightEdit && rawWeight != null && rawWeight < 0
+        ? undefined
+        : rawWeight;
     return weight === undefined && bodyWaterPercentage === undefined
       ? []
       : [{ weight, bodyWaterPercentage }];
