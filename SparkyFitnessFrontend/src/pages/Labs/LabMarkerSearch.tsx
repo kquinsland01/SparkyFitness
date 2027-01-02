@@ -34,6 +34,7 @@ interface LabMarkerSearchProps {
   onChoose: (choice: LabMarkerSearchChoice) => void;
   /** Text the search starts with, such as the name read from a report. */
   initialQuery?: string;
+  autoFocus?: boolean;
 }
 
 /**
@@ -45,6 +46,7 @@ const LabMarkerSearch = ({
   labels,
   onChoose,
   initialQuery = '',
+  autoFocus = true,
 }: LabMarkerSearchProps) => {
   const { t } = useTranslation();
   const [query, setQuery] = useState(initialQuery);
@@ -69,7 +71,7 @@ const LabMarkerSearch = ({
   return (
     <div className="space-y-2">
       <Input
-        autoFocus
+        autoFocus={autoFocus}
         value={query}
         onChange={(e) => setQuery(e.target.value)}
         placeholder={t(
@@ -106,6 +108,14 @@ const LabMarkerSearch = ({
                 }
               >
                 {name}
+                <span
+                  aria-hidden="true"
+                  className="ml-2 text-muted-foreground text-xs"
+                >
+                  {option.kind === 'custom'
+                    ? (option.marker.latest?.unit ?? option.marker.unit)
+                    : option.preset.unit}
+                </span>
                 <span aria-hidden={nameCounts.get(name.toLowerCase()) === 1}>
                   <MarkerKind
                     kind={option.kind === 'custom' ? 'custom' : 'builtin'}

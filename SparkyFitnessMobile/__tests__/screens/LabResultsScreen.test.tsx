@@ -137,6 +137,8 @@ describe('LabResultsScreen', () => {
     const message = alert.mock.calls[0][1];
     expect(message).toContain('any results added to them later');
     expect(message).toContain('Manual reports and standalone results are kept');
+    expect(message).toContain('CSV');
+    expect(message).toContain('saved matches');
     const buttons = alert.mock.calls[0][2]!;
     buttons.find((b) => b.style === 'destructive')!.onPress!();
     expect(mutate).toHaveBeenCalled();

@@ -5,6 +5,7 @@ import { z } from 'zod';
 import {
   LAB_MARKER_PRESETS,
   createLabMarkerBodySchema,
+  labReportPreviewSchema,
   createLabReportBodySchema,
   createLabCsvReportBodySchema,
   labAliasLookupSchema,
@@ -49,6 +50,7 @@ import {
 
 import {
   listLabReports,
+  hasMatchingLabReport,
   getLabReport,
   updateLabReport,
   deleteLabReport,
@@ -936,6 +938,60 @@ router.post('/reports', async (req, res) => {
     authenticatedUserId
   );
   res.status(replayed ? 200 : 201).json(saved);
+});
+
+/**
+ * @swagger
+ * /v2/lab-results/reports/check-duplicate:
+ *   post:
+ *     summary: Check for an identical collection and measurement list without saving
+ *     tags: [Wellness & Metrics]
+ *     security:
+ *       - cookieAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             description: Every row requires explicit_marker set to true. Implicit marker aliases are not resolved.
+ *             allOf:
+ *               - $ref: '#/components/schemas/CreateLabReportInput'
+ *               - type: object
+ *                 properties:
+ *                   results:
+ *                     type: array
+ *                     items:
+ *                       type: object
+ *                       required: [explicit_marker]
+ *                       properties:
+ *                         explicit_marker: { type: boolean, enum: [true] }
+ *     responses:
+ *       200:
+ *         description: Advisory match for the active profile
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               required: [duplicate]
+ *               properties:
+ *                 duplicate:
+ *                   type: boolean
+ *       400:
+ *         description: Invalid report
+ *       403:
+ *         description: Missing check-in permission
+ */
+router.post('/reports/check-duplicate', async (req, res) => {
+  const parsed = labReportPreviewSchema.safeParse(req.body);
+  if (!parsed.success) return invalidBody(res, parsed.error);
+  const { targetUserId, authenticatedUserId } = actingUsers(req);
+  res.json({
+    duplicate: await hasMatchingLabReport(
+      targetUserId,
+      parsed.data,
+      authenticatedUserId
+    ),
+  });
 });
 
 /**

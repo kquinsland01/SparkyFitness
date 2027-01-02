@@ -389,6 +389,7 @@ export * from './schemas/database/LabResults.zod.ts';
 export * from './schemas/database/LabCsvMarkerMappings.zod.ts';
 export * from './schemas/database/LabResultRanges.zod.ts';
 export * from './utils/labRanges.ts';
+export * from './utils/labCsv.ts';
 export * from './schemas/database/Immunizations.zod.ts';
 export * from './schemas/database/MindfulnessSessions.zod.ts';
 export * from './schemas/database/BreathingPatterns.zod.ts';

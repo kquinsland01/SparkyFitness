@@ -32,6 +32,7 @@ import {
 } from '../models/labResultRepository.js';
 import {
   getLabReport,
+  hasMatchingLabReport,
   listLabReports,
   deleteLabReport,
   updateLabReport,
@@ -98,6 +99,48 @@ describe.runIf(hasTestDatabase())('lab report history', () => {
   });
   const list = { offset: 0, limit: 10 };
 
+  it('previews exact duplicates by profile, header and unordered typed values including repeated markers', async () => {
+    const user = await owner();
+    const own = { custom_marker_name: 'Own', unit: '', value_text: 'Positive' };
+    const draft = { ...body(), results: [hdl, hdl, ldl, own] };
+    expect(await hasMatchingLabReport(user, draft)).toBe(false);
+    expect(await listLabReports(user, list)).toHaveLength(0);
+    const saved = await createLabReport(user, draft);
+    const byId = {
+      custom_marker_id: saved.results[3]!.custom_marker_id,
+      unit: '',
+      value_text: 'Positive',
+    };
+    expect(
+      await hasMatchingLabReport(user, {
+        ...draft,
+        lab_name: ' Lab ',
+        results: [byId, ldl, hdl, hdl],
+      })
+    ).toBe(true);
+    expect(await hasMatchingLabReport(user, draft)).toBe(true);
+    expect(await hasMatchingLabReport(delegate, draft)).toBe(false);
+    for (const change of [
+      { collected_time: null },
+      { lab_name: null },
+      { entry_date: '2026-06-11' },
+      { results: [hdl, ldl, own] },
+      { results: [hdl, ldl, ldl, own] },
+      ...[
+        { ...hdl, unit: 'g' },
+        { ...hdl, value_numeric: 63 },
+        { marker_key: 'hdl', value_text: '62', unit: 'mg/dL' },
+      ].map((row) => ({ results: [row, hdl, ldl, own] })),
+    ])
+      expect(await hasMatchingLabReport(user, { ...draft, ...change })).toBe(
+        false
+      );
+    await createLabCsvReport(user, {
+      ...draft,
+      client_request_id: randomUUID(),
+    });
+    expect(await listLabReports(user, list)).toHaveLength(2);
+  });
   it.each(['bulk', 'individual'])(
     'rejects a delayed CSV retry after %s deletion without reverting a newer mapping',
     async (mode) => {

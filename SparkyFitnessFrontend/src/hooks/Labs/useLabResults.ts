@@ -6,6 +6,7 @@ import {
 } from '@tanstack/react-query';
 import i18n from 'i18next';
 import { HttpApiError } from '@/api/api';
+import { labMarkerAliasLookups } from '@workspace/shared';
 import * as labApi from '@/api/Labs/labResultsApi';
 import { labKeys } from '@/api/keys/labs';
 import type {
@@ -318,6 +319,8 @@ export const useLabReport = (id: string, owner: string, enabled: boolean) =>
 export const useSaveLabReport = (owner: string) => {
   const client = useQueryClient();
   return useMutation({
+    // Never queue a confirmed write to run later after the editor closes.
+    networkMode: 'always',
     meta: { silentError: true },
     mutationFn: (request: Parameters<typeof labApi.saveLabReport>[0]) =>
       labApi.saveLabReport(request, owner),
@@ -336,3 +339,49 @@ export const useDeleteLabReport = (owner: string) => {
     retry: false,
   });
 };
+
+// Read-only POSTs keep names and lab values out of URLs and query keys.
+export function useLabCsvPreview(owner: string) {
+  const client = useQueryClient();
+  const refresh = useMutation({
+    networkMode: 'always',
+    retry: false,
+    meta: { silentError: true },
+    mutationFn: async (names: string[]) => {
+      // A rename or a newly created custom marker can change an exact match
+      // into an ambiguous one. Refresh the same owner-scoped data the picker uses.
+      const [saved, aliases, displayNames, custom, latest] = await Promise.all([
+        names.length ? labApi.lookupLabAliases(owner, names) : [],
+        labApi.listLabMarkerAliases(owner),
+        labApi.listLabMarkerNames(owner),
+        labApi.listLabMarkers(owner, true),
+        labApi.listLatestLabResults(owner, true),
+      ]);
+      return {
+        saved,
+        displayNames,
+        custom,
+        latest,
+        merged: labMarkerAliasLookups(aliases ?? [], displayNames ?? []),
+      };
+    },
+  });
+  // Publish a complete catalog only after all reads succeed. A failed preview
+  // should leave the page usable. Per-call callbacks stop on dialog unmount.
+  const lookup = (names: string[]) =>
+    refresh.mutateAsync(names, {
+      onSuccess: ({ displayNames, custom, latest }) => {
+        client.setQueryData([...labKeys.names(), owner], displayNames);
+        client.setQueryData([...labKeys.markers(), owner], custom);
+        client.setQueryData([...labKeys.latest(), owner], latest);
+      },
+    });
+  const check = useMutation({
+    networkMode: 'always',
+    retry: false,
+    meta: { silentError: true },
+    mutationFn: (body: Parameters<typeof labApi.checkLabDuplicate>[1]) =>
+      labApi.checkLabDuplicate(owner, body),
+  });
+  return { lookup, check };
+}
