@@ -18,6 +18,7 @@ import {
 } from '@/hooks/Labs/useLabResults';
 
 interface LabMarkerRenameDialogProps {
+  owner: string;
   /**
    * The marker to rename. A built-in marker gets the user's own name, shown in
    * place of the catalog name, and can go back to it.
@@ -31,14 +32,15 @@ interface LabMarkerRenameDialogProps {
 }
 
 const LabMarkerRenameDialog = ({
+  owner,
   marker,
   catalogName,
   onOpenChange,
   onMergeInstead,
 }: LabMarkerRenameDialogProps) => {
   const { t } = useTranslation();
-  const renameCustom = useRenameLabMarker();
-  const renameBuiltin = useRenameBuiltinLabMarker();
+  const renameCustom = useRenameLabMarker(owner);
+  const renameBuiltin = useRenameBuiltinLabMarker(owner);
   const pending = renameCustom.isPending || renameBuiltin.isPending;
   const [name, setName] = useState(marker.name);
   const [error, setError] = useState<'taken' | 'failed' | null>(null);

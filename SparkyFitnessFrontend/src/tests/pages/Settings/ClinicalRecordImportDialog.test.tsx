@@ -196,6 +196,69 @@ describe('ClinicalRecordImportDialog', () => {
     });
   });
 
+  it.each(['preview', 'import'])(
+    'ignores a late %s after a profile switch',
+    async (stage) => {
+      let finish!: () => void;
+      if (stage === 'preview') {
+        api.previewClinicalRecords.mockReturnValueOnce(
+          new Promise((_, reject) => {
+            finish = () => reject(new Error('old preview'));
+          })
+        );
+      } else {
+        api.previewClinicalRecords.mockResolvedValueOnce(previewData);
+        api.executeClinicalImport.mockReturnValueOnce(
+          new Promise((resolve) => {
+            finish = () =>
+              resolve({
+                vitalsImported: 1,
+                vitalsSkipped: 0,
+                labsImported: 0,
+                labsSkipped: 1,
+                errors: ['Failed to import lab report for 2026-11-27'],
+              });
+          })
+        );
+      }
+      const onOpenChange = jest.fn();
+      const onImportComplete = jest.fn();
+      const dialog = (owner: string) => (
+        <ClinicalRecordImportDialog
+          key={owner}
+          open
+          owner={owner}
+          onOpenChange={onOpenChange}
+          onImportComplete={onImportComplete}
+        />
+      );
+      const { rerender } = renderWithQueryClient(dialog('first'));
+      const file = new File(['<xml></xml>'], 'DOC0001.XML', {
+        type: 'text/xml',
+      });
+      fireEvent.change(document.querySelector('input[type=file]')!, {
+        target: { files: [file] },
+      });
+      await waitFor(() =>
+        expect(api.previewClinicalRecords).toHaveBeenCalledWith(file, 'first')
+      );
+      if (stage === 'import') {
+        fireEvent.click(await screen.findByText(/Import 2 Records/i));
+        await waitFor(() =>
+          expect(api.executeClinicalImport).toHaveBeenCalledTimes(1)
+        );
+      }
+      rerender(dialog('second'));
+      await act(async () => {
+        finish();
+      });
+      expect(screen.getByText(/Choose File/i)).toBeVisible();
+      expect(toast).not.toHaveBeenCalled();
+      expect(onOpenChange).not.toHaveBeenCalled();
+      expect(onImportComplete).not.toHaveBeenCalled();
+    }
+  );
+
   it('imports selected vitals and labs', async () => {
     api.previewClinicalRecords.mockResolvedValueOnce(previewData);
     api.executeClinicalImport.mockResolvedValueOnce({
@@ -213,6 +276,7 @@ describe('ClinicalRecordImportDialog', () => {
       <ClinicalRecordImportDialog
         open={true}
         onOpenChange={onOpenChange}
+        owner="reviewed"
         onImportComplete={onImportComplete}
       />
     );
@@ -231,12 +295,16 @@ describe('ClinicalRecordImportDialog', () => {
     fireEvent.click(screen.getByText(/Import 2 Records/i));
 
     await waitFor(() => {
-      expect(api.executeClinicalImport).toHaveBeenCalledWith({
-        clientRequestId: expect.any(String),
-        vitals: previewData.vitals,
-        labs: previewData.labs,
-        immunizations: [],
-      });
+      expect(api.previewClinicalRecords).toHaveBeenCalledWith(file, 'reviewed');
+      expect(api.executeClinicalImport).toHaveBeenCalledWith(
+        {
+          clientRequestId: expect.any(String),
+          vitals: previewData.vitals,
+          labs: previewData.labs,
+          immunizations: [],
+        },
+        'reviewed'
+      );
       expect(onImportComplete).toHaveBeenCalled();
       expect(onOpenChange).toHaveBeenCalledWith(false);
     });

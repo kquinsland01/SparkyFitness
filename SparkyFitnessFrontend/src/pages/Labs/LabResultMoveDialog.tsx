@@ -32,6 +32,7 @@ import { useMoveLabResult } from '@/hooks/Labs/useLabResults';
 import { labResultText } from './labFormat';
 
 interface LabResultMoveDialogProps {
+  owner: string;
   result: LabResultResponse;
   markers: LabMarker[];
   labels: LabMarkerLabels;
@@ -43,13 +44,14 @@ interface LabResultMoveDialogProps {
  * built-in marker. The result keeps its value, unit and range.
  */
 const LabResultMoveDialog = ({
+  owner,
   result,
   markers,
   labels,
   onOpenChange,
 }: LabResultMoveDialogProps) => {
   const { t } = useTranslation();
-  const move = useMoveLabResult();
+  const move = useMoveLabResult(owner);
   const [targetId, setTargetId] = useState('');
   const current = labResultMarkerId(result);
 

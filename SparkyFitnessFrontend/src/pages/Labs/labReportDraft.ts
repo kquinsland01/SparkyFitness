@@ -1,0 +1,224 @@
+import {
+  LAB_MARKER_PRESETS,
+  labPresetDefaults,
+  sameLabUnit,
+  type LabMarker,
+  type LabMarkerLabels,
+  type LabResultResponse,
+  type LabSex,
+} from '@workspace/shared';
+import { generateClientId } from '@/utils/generateClientId';
+import type { LabMarkerSearchChoice as Choice } from './LabMarkerSearch';
+import { exactLabValue, exactRangeBound, labNumber } from './labFormat';
+
+export type ReportRow = {
+  key: string;
+  saved?: LabResultResponse;
+  referenceSource?: LabResultResponse;
+  marker: Choice | null;
+  changingMarker?: boolean;
+  unitEdited?: boolean;
+  text: boolean;
+  value: string;
+  unit: string;
+  boundsUnit?: string;
+  low: string;
+  high: string;
+  fasting?: boolean | null;
+  notes: string;
+};
+
+function choiceFor(marker: LabMarker): Choice {
+  if (marker.markerKey)
+    return { kind: 'builtin', key: marker.markerKey, name: marker.name };
+  if (marker.markerId)
+    return { kind: 'custom', id: marker.markerId, name: marker.name };
+  return { kind: 'new', name: marker.name };
+}
+
+// Pin a name that the refreshed catalog can now resolve to the same ID
+// used for duplicate confirmation. A later rename cannot redirect this save.
+export function reviewedMarker(marker: Choice, markers: LabMarker[]): Choice {
+  if (marker.kind === 'builtin') return marker;
+  const existing = markers.find((m) =>
+    marker.kind === 'custom'
+      ? m.markerId === marker.id
+      : m.markerId && m.name.toLowerCase() === marker.name.trim().toLowerCase()
+  );
+  return existing ? choiceFor(existing) : marker;
+}
+
+export function markerIdentity(choice: Choice, markers: LabMarker[] = []) {
+  const marker = reviewedMarker(choice, markers);
+  return marker.kind === 'builtin'
+    ? 'builtin:' + marker.key
+    : marker.kind === 'custom'
+      ? 'custom:' + marker.id
+      : 'new:' + marker.name.trim().toLowerCase();
+}
+
+function defaultUnit(pick: Choice, markers: LabMarker[], sex: LabSex | null) {
+  const existing = markers.find((m) => m.id === markerIdentity(pick));
+  if (existing) return existing.latest?.unit ?? existing.unit;
+  const preset =
+    pick.kind === 'builtin'
+      ? LAB_MARKER_PRESETS.find((p) => p.key === pick.key)
+      : null;
+  return preset ? labPresetDefaults(preset, sex).unit : '';
+}
+
+const rendered = (n?: number | null) => (n == null ? '' : labNumber(n));
+
+export function previousReference(row: ReportRow, markers: LabMarker[]) {
+  const { marker } = row;
+  if (
+    row.saved ||
+    row.text ||
+    !marker ||
+    row.low ||
+    row.high ||
+    !row.unit.trim()
+  )
+    return;
+  const latest = markers.find((m) => m.id === markerIdentity(marker))?.latest;
+  if (
+    latest &&
+    (latest.ref_range_low != null || latest.ref_range_high != null) &&
+    sameLabUnit(row.unit, latest.unit, latest.marker_key)
+  )
+    return latest;
+}
+
+export function copyReference(referenceSource: LabResultResponse) {
+  return {
+    referenceSource,
+    boundsUnit: referenceSource.unit,
+    low: rendered(referenceSource.ref_range_low),
+    high: rendered(referenceSource.ref_range_high),
+  };
+}
+
+export function newRow(marker?: LabMarker | null): ReportRow {
+  return {
+    key: generateClientId(),
+    marker: marker ? choiceFor(marker) : null,
+    unit: marker?.latest?.unit ?? marker?.unit ?? '',
+    value: '',
+    low: '',
+    high: '',
+    notes: '',
+    text: false,
+  };
+}
+
+export function savedRow(
+  saved: LabResultResponse,
+  markers: LabMarker[],
+  labels: LabMarkerLabels
+): ReportRow {
+  const key = saved.marker_key;
+  const custom = saved.custom_marker_id;
+  const marker: Choice | null = key
+    ? { kind: 'builtin', key, name: labels[key] ?? key }
+    : custom
+      ? {
+          kind: 'custom',
+          id: custom,
+          name: markers.find((m) => m.markerId === custom)?.name ?? custom,
+        }
+      : null;
+  return {
+    key: saved.id,
+    saved,
+    fasting: saved.fasting,
+    marker,
+    unit: saved.unit,
+    boundsUnit: saved.unit,
+    text: saved.value_numeric === null,
+    value:
+      saved.value_numeric === null
+        ? (saved.value_text ?? '')
+        : labNumber(saved.value_numeric),
+    low: rendered(saved.ref_range_low),
+    high: rendered(saved.ref_range_high),
+    notes: saved.notes ?? '',
+  };
+}
+
+// The editor and submitted payload must agree while the unit is being typed.
+// An unknown original unit can be filled in without losing the printed bounds.
+export function reportBounds(row: ReportRow) {
+  const key = row.marker?.kind === 'builtin' ? row.marker.key : null;
+  return !row.boundsUnit?.trim() || sameLabUnit(row.unit, row.boundsUnit, key)
+    ? { low: row.low, high: row.high }
+    : { low: '', high: '' };
+}
+
+export function chooseReportMarker(
+  row: ReportRow,
+  marker: Choice,
+  markers: LabMarker[],
+  sex: LabSex | null
+): Partial<ReportRow> {
+  const pick = { marker, changingMarker: false };
+  if (
+    row.marker &&
+    markerIdentity(row.marker, markers) === markerIdentity(marker, markers)
+  )
+    return pick;
+  // Picking a different marker must not relabel a number already entered.
+  // Bounds from the previous marker don't describe the new one.
+  return {
+    ...pick,
+    unit:
+      row.unitEdited || row.value.trim()
+        ? row.unit
+        : defaultUnit(marker, markers, sex),
+    referenceSource: undefined,
+    boundsUnit: undefined,
+    low: '',
+    high: '',
+  };
+}
+
+export function prepareRow(row: ReportRow) {
+  const { marker, saved } = row;
+  if (!marker || row.changingMarker) return { error: 'marker' } as const;
+  const numeric = row.text
+    ? null
+    : exactLabValue(row.value, saved?.value_numeric);
+  if (row.text ? !row.value.trim() : numeric === null)
+    return { error: 'value' } as const;
+  const range = reportBounds(row);
+  const reference = saved ?? row.referenceSource;
+  const low = exactRangeBound(range.low, reference?.ref_range_low);
+  const high = exactRangeBound(range.high, reference?.ref_range_high);
+  if (
+    !low.ok ||
+    !high.ok ||
+    (low.value !== null && high.value !== null && low.value > high.value)
+  )
+    return { error: 'range' } as const;
+  return {
+    result: {
+      ...(saved ? { id: saved.id } : {}),
+      ...(marker.kind === 'builtin'
+        ? { marker_key: marker.key }
+        : marker.kind === 'custom'
+          ? { custom_marker_id: marker.id }
+          : { custom_marker_name: marker.name }),
+      explicit_marker: true,
+      fasting: row.fasting ?? null,
+      value_numeric: numeric,
+      value_text: row.text
+        ? row.value.trim()
+        : numeric !== null && numeric === saved?.value_numeric
+          ? saved.value_text
+          : null,
+      unit: row.unit.trim(),
+      ref_range_low: low.value,
+      ref_range_high: high.value,
+      notes: row.notes.trim() || null,
+    },
+  };
+}

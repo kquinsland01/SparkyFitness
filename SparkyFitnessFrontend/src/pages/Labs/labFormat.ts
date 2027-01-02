@@ -1,4 +1,5 @@
-import { parseLabValue, type LabResultResponse } from '@workspace/shared';
+import { formatTimeOfDayString } from '@/utils/timeFormatters';
+import { parseLabValue } from '@workspace/shared';
 
 // A formatted value is also what a field is prefilled with, so it must parse
 // back unchanged: no grouping ("250,000" would read as 250), Latin digits
@@ -53,8 +54,23 @@ export const formatLabRange = (
   return null;
 };
 
-/** The number with its unit, else the text value. */
-export const labResultText = (result: LabResultResponse): string =>
-  result.value_numeric !== null
-    ? formatLabValue(result.value_numeric, result.unit)
-    : (result.value_text ?? '');
+// Older entries can carry both a numeric bound and a text qualifier.
+export const labResultText = (result: {
+  value_text?: string | null;
+  value_numeric?: number | null;
+  unit?: string;
+}): string =>
+  [
+    result.value_text,
+    result.value_numeric == null
+      ? result.unit
+      : formatLabValue(result.value_numeric, result.unit ?? ''),
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+/** Collection times are wall-clock readings, never instants to convert. */
+export const formatLabTime = (
+  value: string | null | undefined,
+  preference: string
+) => (value ? formatTimeOfDayString(value, preference) : '');

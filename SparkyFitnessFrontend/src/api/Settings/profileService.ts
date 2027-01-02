@@ -1,3 +1,4 @@
+import { ownerHeaders } from '@/api/ownerHeaders';
 import { apiCall } from '@/api/api';
 import { Profile } from '@/types/settings';
 import type { MenstruationStatus } from '@workspace/shared';
@@ -28,10 +29,15 @@ export const uploadAvatarImage = async (formData: FormData) => {
   });
 };
 
-export const getProfileData = async (): Promise<Profile> => {
-  return apiCall('/identity/profiles', {
+export const getProfileData = async (owner?: string): Promise<Profile> => {
+  const profile = await apiCall<Profile>('/identity/profiles', {
     method: 'GET',
+    ...ownerHeaders(owner),
   });
+  // This route can follow the active cookie after a switch in another tab.
+  if (owner && profile.id && profile.id !== owner)
+    throw new Error('The active profile changed');
+  return profile;
 };
 
 export const toggleEmailMfa = async ({

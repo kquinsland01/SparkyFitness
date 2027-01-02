@@ -39,6 +39,7 @@ import { LabUnitNotice } from './LabUnitNotice';
 import { LabFastingControl } from './LabFastingControl';
 
 interface LabResultDialogProps {
+  owner: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /** All markers, to pick from and to prefill a unit and range. */
@@ -57,6 +58,7 @@ const text = (value: number | null | undefined) =>
   value == null ? '' : labNumber(value);
 
 const LabResultDialog = ({
+  owner,
   open,
   onOpenChange,
   markers,
@@ -67,9 +69,9 @@ const LabResultDialog = ({
 }: LabResultDialogProps) => {
   const { t } = useTranslation();
   const { timezone } = usePreferences();
-  const saveResult = useSaveLabResult();
-  const aliases = useLabMarkerAliases();
-  const names = useLabMarkerNames();
+  const saveResult = useSaveLabResult(owner);
+  const aliases = useLabMarkerAliases(owner);
+  const names = useLabMarkerNames(owner);
 
   // The unit and range a new result starts from: the marker's latest result,
   // else the preset's (the profile's sex picks the range), else the marker's.
@@ -207,18 +209,19 @@ const LabResultDialog = ({
     setBounds(seed);
   };
 
+  const numeric = exactLabValue(value, origin.value);
+  const textOnly =
+    result?.value_numeric === null &&
+    result.value_text != null &&
+    value.trim() === '';
+  // Keep the qualifier in sync with the submitted value, including after undo.
+  const keepText =
+    textOnly || (numeric !== null && numeric === result?.value_numeric);
+
   const submit = async () => {
     setError(null);
-    const numeric = exactLabValue(value, origin.value);
     const lowBound = exactRangeBound(low, origin.low);
     const highBound = exactRangeBound(high, origin.high);
-    // A result saved as text only (such as "Negative") has no number to show;
-    // its other fields can still be edited, and the text is left as it is.
-    const textOnly =
-      result != null &&
-      result.value_numeric === null &&
-      result.value_text != null &&
-      value.trim() === '';
     if ((numeric === null && !textOnly) || (!picked && !result)) {
       setError(t('labs.valueInvalid', 'Enter a marker and a numeric result.'));
       return;
@@ -254,13 +257,7 @@ const LabResultDialog = ({
       entry_date: date,
       // Left out for a text-only result, so its text is kept.
       ...(textOnly ? {} : { value_numeric: numeric }),
-      // A qualifier belongs to the original number. Keep it for an
-      // unchanged value, including when a numeric edit was undone.
-      ...(numeric !== null &&
-      result?.value_text != null &&
-      numeric !== result.value_numeric
-        ? { value_text: null }
-        : {}),
+      ...(result?.value_text != null && !keepText ? { value_text: null } : {}),
       unit: unit.trim(),
       ref_range_low: lowBound.value,
       ref_range_high: highBound.value,
@@ -376,6 +373,9 @@ const LabResultDialog = ({
                 </div>
                 <div className="space-y-1">
                   <Label htmlFor="lab-value">{t('labs.value', 'Result')}</Label>
+                  {keepText && result?.value_text && (
+                    <span>{result.value_text}</span>
+                  )}
                   <Input
                     id="lab-value"
                     inputMode="decimal"

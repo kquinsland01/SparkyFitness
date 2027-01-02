@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Pencil } from 'lucide-react';
+
 import {
   LAB_MARKER_PRESETS,
   labPresetName,
@@ -10,7 +10,6 @@ import {
   type LabMarkerLabels,
   type LabResultResponse,
 } from '@workspace/shared';
-import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -33,7 +32,8 @@ interface LabResultsByDateProps {
     result: LabResultResponse,
     marker: LabMarker
   ) => React.ReactNode;
-  onEdit: (result: LabResultResponse) => void;
+  owner: string;
+  editAction: (result: LabResultResponse) => React.ReactNode;
   /** Opens a marker's trend. */
   onOpenMarker: (markerId: string) => void;
 }
@@ -43,11 +43,12 @@ const LabResultsByDate = ({
   markers,
   labels,
   statusLabel,
-  onEdit,
+  owner,
+  editAction,
   onOpenMarker,
 }: LabResultsByDateProps) => {
   const { t } = useTranslation();
-  const all = useAllLabResults();
+  const all = useAllLabResults(owner);
   const days = useMemo(() => labResultsByDate(all.data ?? []), [all.data]);
   const [picked, setPicked] = useState<string | null>(null);
   const date = picked ?? days[0]?.date ?? '';
@@ -171,14 +172,7 @@ const LabResultsByDate = ({
                     <div className="flex items-center gap-1">
                       <LabFastingBadge fasting={result.fasting} />
                       {marker && statusLabel(result, marker)}
-                      <Button
-                        size="icon"
-                        variant="ghost"
-                        aria-label={t('common.edit', 'Edit')}
-                        onClick={() => onEdit(result)}
-                      >
-                        <Pencil className="h-4 w-4" />
-                      </Button>
+                      {editAction(result)}
                     </div>
                   </li>
                 );

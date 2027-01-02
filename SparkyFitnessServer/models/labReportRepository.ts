@@ -153,13 +153,18 @@ export function updateLabReport(
     );
     if (removed.rowCount !== existing.length - kept.length)
       throw new Error('Incomplete report removal');
-    // Resolve every implicit addition against the same set of merge aliases.
+    // Resolve implicit additions and reclaim explicit names from one snapshot.
     const aliases = data.results.some(
-      (row) => !row.id && !row.custom_marker_id && !row.explicit_marker
+      (row) =>
+        !row.id &&
+        !row.custom_marker_id &&
+        (row.custom_marker_name || !row.explicit_marker)
     )
       ? await loadAliasLookups(client, userId)
-      : [];
-    for (const { row, position } of orderedRows(data.results)) {
+      : undefined;
+    for (const { row, position, checkMarkerChoice } of orderedRows(
+      data.results
+    )) {
       if (row.id) {
         // Some older imports have individual date/lab corrections. Leave each
         // one in place unless the corresponding header field actually changed.
@@ -224,6 +229,7 @@ export function updateLabReport(
             time,
             createdAt: previous.created_at,
             revision: previous.revision + 1,
+            checkMarkerChoice,
             origin: previous.origin,
           },
           aliases

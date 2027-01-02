@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  LAB_MARKER_NAME_MAX_LENGTH,
   buildLabPickerOptions,
   labPresetName,
   type LabMarker,
@@ -13,6 +14,19 @@ export type LabMarkerSearchChoice =
   | { kind: 'builtin'; key: string; name: string }
   | { kind: 'custom'; id: string; name: string }
   | { kind: 'new'; name: string };
+
+export function MarkerKind({ kind }: { kind: LabMarkerSearchChoice['kind'] }) {
+  const { t } = useTranslation();
+  return (
+    <span className="ml-2 inline-block rounded bg-muted px-1.5 py-0.5 text-xs font-normal text-muted-foreground">
+      {kind === 'builtin'
+        ? t('labs.report.builtin', 'Built-in')
+        : kind === 'new'
+          ? t('labs.report.new', 'New custom')
+          : t('labs.report.custom', 'Custom')}
+    </span>
+  );
+}
 
 interface LabMarkerSearchProps {
   markers: LabMarker[];
@@ -40,16 +54,17 @@ const LabMarkerSearch = ({
     [markers, query, labels]
   );
 
+  const nameCounts = new Map<string, number>();
+  for (const option of options) {
+    const name = (
+      option.kind === 'custom'
+        ? option.marker.name
+        : labPresetName(option.preset, labels)
+    ).toLowerCase();
+    nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
+  }
   const typed = query.trim();
-  const canCreate =
-    typed !== '' &&
-    !options.some(
-      (o) =>
-        (o.kind === 'custom'
-          ? o.marker.name
-          : labPresetName(o.preset, labels)
-        ).toLowerCase() === typed.toLowerCase()
-    );
+  const canCreate = typed !== '' && !nameCounts.has(typed.toLowerCase());
 
   return (
     <div className="space-y-2">
@@ -91,11 +106,25 @@ const LabMarkerSearch = ({
                 }
               >
                 {name}
+                <span aria-hidden={nameCounts.get(name.toLowerCase()) === 1}>
+                  <MarkerKind
+                    kind={option.kind === 'custom' ? 'custom' : 'builtin'}
+                  />
+                </span>
               </button>
             </li>
           );
         })}
-        {canCreate && (
+        {canCreate && typed.length > LAB_MARKER_NAME_MAX_LENGTH && (
+          <li role="alert" className="p-2 text-sm text-destructive">
+            {t(
+              'labs.report.nameLength',
+              'Use at most {{max}} characters for a custom name.',
+              { max: LAB_MARKER_NAME_MAX_LENGTH }
+            )}
+          </li>
+        )}
+        {canCreate && typed.length <= LAB_MARKER_NAME_MAX_LENGTH && (
           <li>
             <button
               type="button"

@@ -1,6 +1,11 @@
 import type { PoolClient } from 'pg';
 import { labReportOriginSchema } from '@workspace/shared';
-import { UnknownLabMarkerError } from '../utils/errors.js';
+import {
+  ReportMarkerChangedError,
+  ReportMarkerNameTakenError,
+  ValidationError,
+  UnknownLabMarkerError,
+} from '../utils/errors.js';
 import {
   withClient,
   withTransaction,
@@ -156,18 +161,32 @@ async function lockLabMarkers(
   ]);
 }
 
+// A name is reserved if either the database index or the import resolver
+// treats it as the same name. Unicode case folding can differ between them.
+type MarkerNameCheck = { name: string; sql_match: boolean };
+function markerNameTaken(rows: MarkerNameCheck[], name: string) {
+  const key = name.trim().toLowerCase();
+  return rows.some((row) => row.sql_match || row.name.toLowerCase() === key);
+}
+
 /** Serialize the name check with built-in renames through the caller's commit. */
 async function lockAndCheckCustomMarkerName(
   client: TransactionClient,
   userId: string,
-  name: string
+  name: string,
+  reportPosition?: number
 ): Promise<void> {
   await lockLabMarkers(client, userId);
-  const taken = await client.query(
-    'SELECT 1 FROM lab_marker_names WHERE user_id = $1 AND lower(display_name) = lower($2)',
+  const taken = await client.query<MarkerNameCheck>(
+    `SELECT display_name AS name, lower(display_name) = lower($2) AS sql_match
+     FROM lab_marker_names WHERE user_id = $1`,
     [userId, name]
   );
-  if (taken.rowCount) throw nameTakenError(name);
+  if (markerNameTaken(taken.rows, name)) {
+    if (reportPosition !== undefined)
+      throw new ReportMarkerNameTakenError(reportPosition);
+    throw nameTakenError(name);
+  }
 }
 
 export async function createLabMarker(
@@ -467,6 +486,21 @@ export async function getLabResultById(
 
 type QueryClient = TransactionClient;
 
+type MarkerLookups = {
+  aliases: readonly LabMarkerAliasLookup[];
+  // Lazily populated once per write, under the same user lock as renames.
+  customIds?: Map<string, string | null>;
+};
+
+function rememberCustomName(
+  ids: Map<string, string | null>,
+  name: string,
+  id: string
+) {
+  const key = name.toLowerCase();
+  ids.set(key, ids.has(key) && ids.get(key) !== id ? null : id);
+}
+
 /**
  * The id of the user's marker with this name (any case), creating it with the
  * given unit and range when there is none. Two saves racing to create the same
@@ -481,8 +515,37 @@ async function findOrCreateMarker(
     ref_range_low: number | null;
     ref_range_high: number | null;
   },
-  actor: string
+  actor: string,
+  lookups: MarkerLookups,
+  explicit: boolean
 ): Promise<string> {
+  if (!explicit) {
+    // The alias resolver folds names in JS. After an alias is reclaimed,
+    // a different spelling may no longer match the database's lower(name).
+    if (!lookups.customIds) {
+      const existing = await client.query<{ name: string; id: string }>(
+        'SELECT name, id FROM lab_markers WHERE user_id = $1',
+        [userId]
+      );
+      lookups.customIds = new Map();
+      for (const row of existing.rows)
+        rememberCustomName(lookups.customIds, row.name, row.id);
+    }
+    const match = lookups.customIds.get(marker.name.toLowerCase());
+    if (match !== undefined) {
+      // An exact spelling wins among legacy lookalikes. Otherwise both
+      // forms of case folding must agree when they each find a match.
+      const indexed = await client.query<{ id: string; name: string }>(
+        'SELECT id, name FROM lab_markers WHERE user_id = $1 AND lower(name) = lower($2) FOR SHARE',
+        [userId, marker.name]
+      );
+      const candidate = indexed.rows[0];
+      if (candidate?.name === marker.name) return candidate.id;
+      if (match === null || (candidate && candidate.id !== match))
+        throw new ValidationError('Ambiguous custom marker name');
+      return match;
+    }
+  }
   // A marker found by name can be deleted by another request before it is
   // read back; the next round then creates it, so a few rounds always settle.
   for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -502,7 +565,12 @@ async function findOrCreateMarker(
         actor,
       ]
     );
-    if (created.rows[0]) return String(created.rows[0].id);
+    if (created.rows[0]) {
+      const id = String(created.rows[0].id);
+      if (lookups.customIds)
+        rememberCustomName(lookups.customIds, marker.name, id);
+      return id;
+    }
     // A rename changes the expression index on lower(name). A key-share
     // lock alone would let a repeated name resolve to two IDs in one save.
     const found = await client.query(
@@ -526,16 +594,17 @@ export async function insertResult(
     createdAt: string;
     revision: number;
     origin: LabReportDetail['report']['origin'];
+    checkMarkerChoice?: (id: string, name: string, position: number) => void;
     clinicalSourceKey?: string;
     timestampSourceKey?: string;
   },
-  aliases?: readonly LabMarkerAliasLookup[]
+  lookups?: MarkerLookups
 ): Promise<LabResultResponse | null> {
   const alias =
     data.custom_marker_id || data.explicit_marker
       ? null
       : resolveLabMarkerAlias(
-          aliases ?? (await loadAliasLookups(client, userId)),
+          (lookups ??= await loadAliasLookups(client, userId)).aliases,
           data.custom_marker_name,
           data.marker_key
         );
@@ -556,7 +625,8 @@ export async function insertResult(
       await lockAndCheckCustomMarkerName(
         client,
         userId,
-        data.custom_marker_name
+        data.custom_marker_name,
+        group?.position
       );
     // Created with the result, so a failed save leaves no empty marker.
     customMarkerId = await findOrCreateMarker(
@@ -568,8 +638,23 @@ export async function insertResult(
         ref_range_low: data.ref_range_low ?? null,
         ref_range_high: data.ref_range_high ?? null,
       },
-      actor
+      actor,
+      lookups ?? { aliases: [] },
+      !!data.explicit_marker
     );
+    if (data.explicit_marker) {
+      group?.checkMarkerChoice?.(
+        customMarkerId,
+        data.custom_marker_name,
+        group.position
+      );
+      await dropNameAlias(
+        client,
+        userId,
+        data.custom_marker_name,
+        lookups?.aliases
+      );
+    }
   }
   const result = await client.query(
     `INSERT INTO lab_results (
@@ -811,12 +896,34 @@ export function orderedRows<
     custom_marker_name?: string | null;
   },
 >(rows: T[]) {
+  // The editor reviews repeats by ID or by lowercased proposed name.
+  // PostgreSQL lower(name) can fold Unicode differently from JavaScript.
+  // Compare the IDs resolved under lock in both directions so the grouping
+  // cannot change during save. Null reserves an explicitly selected ID.
+  const namesById = new Map<string, string | null>();
+  const idsByName = new Map<string, string>();
+  for (const row of rows) {
+    if (row.custom_marker_id)
+      namesById.set(row.custom_marker_id.toLowerCase(), null);
+  }
+  const checkMarkerChoice = (id: string, name: string, position: number) => {
+    const key = name.trim().toLowerCase();
+    if (
+      (namesById.has(id) && namesById.get(id) !== key) ||
+      (idsByName.has(key) && idsByName.get(key) !== id)
+    )
+      throw new ReportMarkerChangedError(position);
+    namesById.set(id, key);
+    idsByName.set(key, id);
+  };
+
   // Consistent marker lock order across overlapping batches, while keeping
   // the original position of every row in storage and the response.
   return rows
     .map((row, position) => ({
       row,
       position,
+      checkMarkerChoice,
       key: row.custom_marker_id ?? row.custom_marker_name?.toLowerCase() ?? '',
     }))
     .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
@@ -1013,7 +1120,9 @@ async function writeReport(
   const report = mapRowToReport(inserted.rows[0]);
   const results: LabResultResponse[] = [];
   const aliases = await loadAliasLookups(client, userId);
-  for (const { row, position } of orderedRows(data.results)) {
+  for (const { row, position, checkMarkerChoice } of orderedRows(
+    data.results
+  )) {
     const saved = await insertResult(
       client,
       userId,
@@ -1030,6 +1139,7 @@ async function writeReport(
         time: data.collected_time ?? null,
         createdAt: report.created_at,
         revision: report.revision,
+        checkMarkerChoice: origin === 'manual' ? checkMarkerChoice : undefined,
         origin: report.origin,
         clinicalSourceKey: row.clinicalSourceKey,
         timestampSourceKey: row.timestampSourceKey,
@@ -1197,11 +1307,13 @@ async function loadNames(
 export async function loadAliasLookups(
   client: QueryClient,
   userId: string
-): Promise<LabMarkerAliasLookup[]> {
-  return labMarkerAliasLookups(
-    await loadAliases(client, userId),
-    await loadNames(client, userId)
-  );
+): Promise<MarkerLookups> {
+  return {
+    aliases: labMarkerAliasLookups(
+      await loadAliases(client, userId),
+      await loadNames(client, userId)
+    ),
+  };
 }
 
 /** The user's own names for built-in markers. */
@@ -1233,16 +1345,18 @@ export async function setLabMarkerName(
   displayName: string,
   authenticatedUserId?: string
 ): Promise<LabMarkerNameResponse> {
-  const client = await getClient(userId, authenticatedUserId);
+  const client: PoolClient = await getClient(userId, authenticatedUserId);
   const actor = authenticatedUserId ?? userId;
   try {
     await client.query('BEGIN');
     await lockLabMarkers(client, userId);
-    const custom = await client.query(
-      'SELECT 1 FROM lab_markers WHERE user_id = $1 AND lower(name) = lower($2)',
+    const custom = await client.query<MarkerNameCheck>(
+      `SELECT name, lower(name) = lower($2) AS sql_match
+       FROM lab_markers WHERE user_id = $1`,
       [userId, displayName]
     );
-    if (custom.rowCount) throw nameTakenError(displayName);
+    if (markerNameTaken(custom.rows, displayName))
+      throw nameTakenError(displayName);
     const result = await client.query(
       `INSERT INTO lab_marker_names (
          user_id, marker_key, display_name, created_by_user_id, updated_by_user_id
@@ -1303,13 +1417,20 @@ async function dropKeyAlias(
 async function dropNameAlias(
   client: TransactionClient,
   userId: string,
-  name: string
+  name: string,
+  aliases?: readonly LabMarkerAliasLookup[]
 ): Promise<void> {
+  // Clear every spelling resolveLabMarkerAlias would match, even if
+  // PostgreSQL lower() would leave that alias in place for future imports.
+  const key = name.trim().toLowerCase();
+  const matches = (aliases ?? (await loadAliases(client, userId))).flatMap(
+    ({ alias_name }) => (alias_name?.toLowerCase() === key ? [alias_name] : [])
+  );
   await client.query(
     `DELETE FROM lab_marker_aliases
      WHERE user_id = $1 AND alias_name IS NOT NULL
-       AND lower(alias_name) = lower($2)`,
-    [userId, name]
+       AND (lower(alias_name) = lower($2) OR alias_name = ANY($3::text[]))`,
+    [userId, name, matches]
   );
 }
 

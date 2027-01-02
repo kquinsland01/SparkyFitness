@@ -188,9 +188,10 @@ const ImmunizationsPage = () => {
         />
       )}
 
-      {clinicalImportOpen && (
+      {clinicalImportOpen && activeUserId && (
         <ClinicalRecordImportDialog
-          key={activeUserId ?? ''}
+          key={activeUserId}
+          owner={activeUserId}
           open
           onOpenChange={setClinicalImportOpen}
         />

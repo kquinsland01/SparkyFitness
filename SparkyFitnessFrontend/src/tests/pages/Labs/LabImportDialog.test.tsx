@@ -72,8 +72,9 @@ const renderDialog = (
   const { Wrapper, client } = wrapper();
   const onOpenChange = jest.fn();
   const markers = buildLabMarkers([], latest, {}, null);
-  render(
+  const { unmount } = render(
     <LabImportDialog
+      owner="u1"
       open
       onOpenChange={onOpenChange}
       markers={markers}
@@ -82,7 +83,7 @@ const renderDialog = (
     />,
     { wrapper: Wrapper }
   );
-  return { onOpenChange, client };
+  return { onOpenChange, client, unmount };
 };
 
 const pick = (file: File) =>
@@ -112,7 +113,8 @@ describe('LabImportDialog', () => {
     ).toBeInTheDocument();
     expect(api.scanLabReport).toHaveBeenCalledWith(
       expect.any(String),
-      'application/pdf'
+      'application/pdf',
+      'u1'
     );
     expect(
       screen.getByText(
@@ -143,7 +145,59 @@ describe('LabImportDialog', () => {
       value_numeric: 80,
     });
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(toast).toHaveBeenCalledTimes(1);
   });
+
+  it('never starts a scan after a profile switch during the file read', async () => {
+    const { unmount } = renderDialog();
+    let finish = () => {};
+    const read = jest
+      .spyOn(FileReader.prototype, 'readAsDataURL')
+      .mockImplementationOnce(function (this: FileReader) {
+        finish = () => {
+          Object.defineProperty(this, 'result', {
+            value: 'data:application/pdf;base64,eA==',
+          });
+          this.dispatchEvent(new Event('load'));
+        };
+      });
+    pick(new File(['x'], 'first.pdf', { type: 'application/pdf' }));
+    unmount();
+    read.mockRestore();
+    await act(async () => {
+      finish();
+    });
+    expect(api.scanLabReport).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])(
+    'ignores a late save after unmount (success %s)',
+    async (success) => {
+      api.scanLabReport.mockResolvedValue(scanResponse);
+      let finish = () => {};
+      api.importLabReport.mockImplementationOnce(
+        () =>
+          new Promise((resolve, reject) => {
+            finish = () =>
+              success
+                ? resolve({ report: {} as never, results: [result()] })
+                : reject(new Error('rejected'));
+          })
+      );
+      const { unmount, onOpenChange } = renderDialog();
+      pick(new File(['x'], 'first.pdf', { type: 'application/pdf' }));
+      fireEvent.click(
+        await screen.findByRole('button', { name: /^Save \d results$/ })
+      );
+      await waitFor(() => expect(api.importLabReport).toHaveBeenCalledTimes(1));
+      unmount();
+      await act(async () => {
+        finish();
+      });
+      expect(toast).not.toHaveBeenCalled();
+      expect(onOpenChange).not.toHaveBeenCalled();
+    }
+  );
 
   it('keeps the review open and saves nothing when the import fails', async () => {
     api.scanLabReport.mockResolvedValue(scanResponse);
@@ -315,7 +369,8 @@ describe('LabImportDialog', () => {
     // base64 of "second"
     expect(api.scanLabReport).toHaveBeenCalledWith(
       'c2Vjb25k',
-      'application/pdf'
+      'application/pdf',
+      'u1'
     );
     jest.restoreAllMocks();
   });
@@ -554,7 +609,8 @@ describe('LabImportDialog', () => {
     await waitFor(() =>
       expect(api.scanLabReport).toHaveBeenCalledWith(
         expect.any(String),
-        'image/png'
+        'image/png',
+        'u1'
       )
     );
   });
@@ -590,6 +646,7 @@ describe('LabImportDialog', () => {
     const { Wrapper } = wrapper();
     const dialog = (markers: ReturnType<typeof buildLabMarkers>) => (
       <LabImportDialog
+        owner="u1"
         open
         onOpenChange={jest.fn()}
         markers={markers}
@@ -663,6 +720,27 @@ describe('LabImportDialog', () => {
     expect(b?.client_request_id).not.toBe(a?.client_request_id);
   });
 
+  it('keeps a timeout uncertain when retrying fails with a 403', async () => {
+    api.scanLabReport.mockResolvedValue(scanResponse);
+    api.importLabReport
+      .mockRejectedValueOnce(new HttpApiError('timeout', 408))
+      .mockRejectedValueOnce(new HttpApiError('denied', 403));
+    renderDialog();
+    pick(new File(['x'], 'report.pdf', { type: 'application/pdf' }));
+    const save = await screen.findByRole('button', {
+      name: /^Save \d results$/,
+    });
+    fireEvent.click(save);
+    await screen.findByText(/this review is locked/);
+    fireEvent.click(save);
+    await waitFor(() => expect(api.importLabReport).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(save).toBeEnabled());
+    expect(api.importLabReport.mock.calls[0]).toEqual(
+      api.importLabReport.mock.calls[1]
+    );
+    expect(toast).not.toHaveBeenCalled();
+  });
+
   it('locks the review after a save that may have been stored', async () => {
     api.scanLabReport.mockResolvedValue(scanResponse);
     api.importLabReport.mockRejectedValueOnce(new Error('network'));
@@ -725,6 +803,11 @@ describe('LabImportDialog', () => {
     );
     await waitFor(() => expect(api.importLabReport).toHaveBeenCalledTimes(1));
 
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        expect.objectContaining({ variant: 'destructive' })
+      )
+    );
     expect(screen.queryByText(/this review is locked/)).not.toBeInTheDocument();
     expect(first(screen.getAllByLabelText('Result for HbA1c'))).toBeEnabled();
   });

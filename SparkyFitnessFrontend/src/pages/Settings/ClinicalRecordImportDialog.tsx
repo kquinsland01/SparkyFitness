@@ -1,4 +1,4 @@
-import { useState, useRef } from 'react';
+import { useLayoutEffect, useState, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useWebFeatures } from '@/hooks/Settings/useWebFeatures';
 import { Upload, Loader2, Activity, FlaskConical, Syringe } from 'lucide-react';
@@ -47,6 +47,7 @@ async function labFileIdFor(file: File) {
 }
 
 interface ClinicalRecordImportDialogProps {
+  owner?: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onImportComplete?: () => void;
@@ -54,6 +55,7 @@ interface ClinicalRecordImportDialogProps {
 
 const ClinicalRecordImportDialog = ({
   open,
+  owner,
   onOpenChange,
   onImportComplete,
 }: ClinicalRecordImportDialogProps) => {
@@ -61,6 +63,16 @@ const ClinicalRecordImportDialog = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const previewGenRef = useRef(0);
   const importGenRef = useRef(0);
+
+  // Switching profiles unmounts the dialog without calling handleOpenChange.
+  // Ignore late previews and imports before they can toast or close a new draft.
+  useLayoutEffect(
+    () => () => {
+      previewGenRef.current++;
+      importGenRef.current++;
+    },
+    [owner]
+  );
 
   const { isShown } = useWebFeatures();
   const showLabs = isShown('labResults');
@@ -77,8 +89,8 @@ const ClinicalRecordImportDialog = ({
   const [labFileId, setLabFileId] = useState<string>();
   const [clientRequestId, setClientRequestId] = useState<string>('');
 
-  const previewMutation = usePreviewClinicalRecords();
-  const importMutation = useExecuteClinicalImport();
+  const previewMutation = usePreviewClinicalRecords(owner);
+  const importMutation = useExecuteClinicalImport(owner);
 
   const [loading, setLoading] = useState(false);
   const importing = importMutation.isPending;

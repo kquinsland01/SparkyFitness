@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, it, expect, vi } from 'vitest';
+import { ReportMarkerChangedError } from '../utils/errors.js';
 import * as labResults from '../models/labResultRepository.js';
 import {
   clinicalImportExecuteRequestSchema,
@@ -30,6 +31,29 @@ import {
   deleteLabReport,
   updateLabReport,
 } from '../models/labReportRepository.js';
+
+// Exercise both directions independently of the test database's collation.
+it.each([
+  ['İndex A', 'index a', 'one', 'one'],
+  ['Index A', 'index a', 'one', 'two'],
+])('rejects a change in grouping for %s and %s', (a, b, firstId, secondId) => {
+  const rows = labResults.orderedRows([
+    { custom_marker_name: a },
+    { custom_marker_name: b },
+  ]);
+  rows[0]!.checkMarkerChoice(
+    firstId,
+    rows[0]!.row.custom_marker_name,
+    rows[0]!.position
+  );
+  expect(() =>
+    rows[1]!.checkMarkerChoice(
+      secondId,
+      rows[1]!.row.custom_marker_name,
+      rows[1]!.position
+    )
+  ).toThrow(ReportMarkerChangedError);
+});
 
 describe.runIf(hasTestDatabase())('lab report history', () => {
   const db = ownerClient();
@@ -68,6 +92,275 @@ describe.runIf(hasTestDatabase())('lab report history', () => {
     results: [hdl, ldl],
   });
   const list = { offset: 0, limit: 10 };
+
+  it('clears later additions to imports while keeping manual reports and standalone results', async () => {
+    const user = await owner();
+    const imported = await importLabReport(user, body());
+    const manual = await createLabReport(user, body());
+    const standalone = await createLabResult(user, {
+      ...hdl,
+      entry_date: '2026-06-13',
+      source: 'manual',
+    });
+    const edited = await updateLabReport(user, imported.report.id, {
+      revision: 1,
+      results: [
+        { ...hdl, id: imported.results[0]!.id },
+        { ...ldl, id: imported.results[1]!.id },
+        { ...hdl, value_numeric: 75, explicit_marker: true },
+      ],
+    });
+    expect(edited?.results[2]).toMatchObject({
+      report_origin: 'imported',
+      value_numeric: 75,
+    });
+    expect(await labResults.deleteLabReports(user, null)).toMatchObject({
+      reports: 1,
+      results: 3,
+    });
+    expect(await getLabReport(user, imported.report.id)).toBeNull();
+    expect(
+      (await listLabResults(user, { limit: 10 })).map((row) => row.id).sort()
+    ).toEqual([standalone!.id, ...manual.results.map((row) => row.id)].sort());
+  });
+
+  it('checks proposed names against the actual marker IDs on both create and edit', async () => {
+    const user = await owner();
+    const proposed = (name: string) => ({
+      custom_marker_name: name,
+      explicit_marker: true,
+      value_numeric: 1,
+      unit: '%',
+    });
+    const pair = [proposed('İndex A'), proposed('index a')];
+    // JS lowercases the dotted I to i + combining dot. PostgreSQL may
+    // instead fold it to plain i, depending on the database locale.
+    const { rows } = await db.query(
+      'SELECT lower($1::text) = lower($2::text) AS same',
+      pair.map((row) => row.custom_marker_name)
+    );
+    const draft = { ...body(), results: pair };
+    if (rows[0].same) {
+      await expect(createLabReport(user, draft)).rejects.toMatchObject({
+        position: 0,
+      });
+      expect(await listLabReports(user, list)).toEqual([]);
+      expect(await labResults.listLabMarkers(user)).toEqual([]);
+      const original = await createLabReport(user, body());
+      await expect(
+        updateLabReport(user, original.report.id, {
+          revision: 1,
+          lab_name: 'Changed',
+          results: [...pair].reverse(),
+        })
+      ).rejects.toMatchObject({ position: 1 });
+      expect(await getLabReport(user, original.report.id)).toMatchObject({
+        report: { revision: 1, lab_name: 'Lab' },
+        results: [hdl, ldl],
+      });
+      expect(await labResults.listLabMarkers(user)).toEqual([]);
+    } else {
+      const distinct = await createLabReport(user, draft);
+      expect(distinct.results[0]!.custom_marker_id).not.toBe(
+        distinct.results[1]!.custom_marker_id
+      );
+    }
+    const reviewed = await createLabReport(user, {
+      ...body(),
+      results: [proposed('Panel A'), proposed('PANEL A')],
+    });
+    expect(reviewed.results[0]!.custom_marker_id).toBeTruthy();
+    expect(reviewed.results[0]!.custom_marker_id).toBe(
+      reviewed.results[1]!.custom_marker_id
+    );
+  });
+
+  it('rejects an explicit name that became a selected ID before create or edit, but permits reviewed repeats', async () => {
+    const user = await owner();
+    const marker = await labResults.createLabMarker(user, {
+      name: 'Panel A',
+      unit: '%',
+    });
+    const selected = {
+      custom_marker_id: marker.id,
+      explicit_marker: true,
+      value_numeric: 1,
+      unit: '%',
+    };
+    const named = {
+      custom_marker_name: 'PANEL B',
+      explicit_marker: true,
+      value_numeric: 2,
+      unit: '%',
+    };
+    const original = await createLabReport(user, {
+      ...body(),
+      results: [selected, hdl],
+    });
+    const draft = { ...body(), results: [named, selected] };
+    await labResults.updateLabMarker(user, marker.id, { name: 'Panel B' });
+    await expect(createLabReport(user, draft)).rejects.toMatchObject({
+      position: 0,
+    });
+    expect(await listLabReports(user, list)).toHaveLength(1);
+    const retained = { ...selected, id: original.results[0]!.id };
+    await expect(
+      updateLabReport(user, original.report.id, {
+        revision: 1,
+        results: [retained, named],
+      })
+    ).rejects.toMatchObject({ position: 1 });
+    expect(await getLabReport(user, original.report.id)).toMatchObject({
+      report: { revision: 1 },
+      results: [{ id: retained.id }, hdl],
+    });
+    const reviewed = await createLabReport(user, {
+      ...draft,
+      results: [selected, { ...selected, value_numeric: 2 }],
+    });
+    expect(reviewed.results.map((row) => row.custom_marker_id)).toEqual([
+      marker.id,
+      marker.id,
+    ]);
+    expect((await createLabReport(user, draft)).replayed).toBe(true);
+  });
+
+  it.each([
+    ['A1C (Quest)', 'A1C (QUEST)'],
+    ['İndex A', 'i\u0307ndex a'],
+    ['i\u0307ndex a', 'İndex A'],
+  ])(
+    'rolls back a report edit when a built-in takes %s before saving %s',
+    async (displayName, proposal) => {
+      const user = await owner();
+      const saved = await createLabReport(user, body());
+      await labResults.setLabMarkerName(user, 'hba1c', displayName);
+      const edit = {
+        revision: 1,
+        results: [
+          { ...hdl, id: saved.results[0]!.id, value_numeric: 77 },
+          {
+            custom_marker_name: proposal,
+            unit: '%',
+            value_numeric: 5,
+            explicit_marker: true,
+          },
+        ],
+      };
+      await expect(
+        updateLabReport(user, saved.report.id, edit)
+      ).rejects.toMatchObject({
+        code: '23505',
+        position: 1,
+      });
+      expect(await getLabReport(user, saved.report.id)).toMatchObject({
+        report: { revision: 1 },
+        results: [hdl, ldl],
+      });
+    }
+  );
+
+  it.each([
+    ['Reclaimed', 'Reclaimed', false],
+    ['İndex A', 'i\u0307ndex a', false],
+    ['i\u0307ndex a', 'İndex A', false],
+    ['İndex A', 'i\u0307ndex a', true],
+  ] as const)(
+    'reclaims %s as %s after a merge without redirecting later imports (edit %s)',
+    async (original, replacement, editing) => {
+      const user = await owner();
+      const custom = {
+        custom_marker_name: original,
+        unit: 'mg/dL',
+        value_numeric: 7,
+      };
+      const save = (explicit_marker: boolean) =>
+        createLabReport(user, {
+          ...body(),
+          results: [{ ...custom, explicit_marker }],
+        });
+      const first = (await save(true)).results[0]!.custom_marker_id!;
+      await mergeLabMarkers(user, {
+        target: { marker_key: 'hdl' },
+        sources: [{ custom_marker_id: first }],
+        dry_run: false,
+      });
+      const merged = await save(false);
+      expect(merged.results[0]?.marker_key).toBe('hdl');
+      custom.custom_marker_name = replacement;
+      const saved = editing
+        ? await updateLabReport(user, merged.report.id, {
+            revision: 1,
+            results: [{ ...custom, explicit_marker: true }],
+          })
+        : await save(true);
+      const recreated = saved!.results[0]!;
+      expect(recreated.custom_marker_id).toBeTruthy();
+      expect(recreated.custom_marker_id).not.toBe(first);
+      expect((await save(false)).results[0]?.custom_marker_id).toBe(
+        recreated.custom_marker_id
+      );
+      custom.custom_marker_name = original;
+      expect((await save(false)).results[0]?.custom_marker_id).toBe(
+        recreated.custom_marker_id
+      );
+      expect(await labResults.listLabMarkers(user)).toHaveLength(1);
+      await expect(
+        labResults.setLabMarkerName(user, 'hdl', original)
+      ).rejects.toMatchObject({ code: '23505' });
+    }
+  );
+
+  it('prefers exact names and refuses conflicting implicit Unicode matches', async () => {
+    const user = await owner();
+    const save = (name: string) =>
+      createLabReport(user, {
+        ...body(),
+        results: [{ custom_marker_name: name, value_numeric: 1, unit: '%' }],
+      });
+    const first = await labResults.createLabMarker(user, {
+      name: 'index a',
+      unit: '%',
+    });
+    const second = await labResults.createLabMarker(user, {
+      name: 'i\u0307ndex a',
+      unit: '%',
+    });
+    expect((await save(first.name)).results[0]?.custom_marker_id).toBe(
+      first.id
+    );
+    expect((await save(second.name)).results[0]?.custom_marker_id).toBe(
+      second.id
+    );
+    const { rows } = await db.query(
+      "SELECT lower('İndex A') = lower('index a') AS conflict"
+    );
+    if (rows[0].conflict) {
+      await expect(save('İndex A')).rejects.toThrow('Ambiguous custom marker');
+      expect(await listLabReports(user, list)).toHaveLength(2);
+    } else {
+      expect((await save('İndex A')).results[0]?.custom_marker_id).toBe(
+        second.id
+      );
+    }
+  });
+
+  it('reuses an implicit custom name within the same batch across Unicode spellings', async () => {
+    const user = await owner();
+    const saved = await createLabReport(user, {
+      ...body(),
+      results: ['İndex A', 'i\u0307ndex a'].map((custom_marker_name) => ({
+        custom_marker_name,
+        value_numeric: 1,
+        unit: '%',
+      })),
+    });
+    expect(saved.results[0]!.custom_marker_id).toBeTruthy();
+    expect(saved.results[1]!.custom_marker_id).toBe(
+      saved.results[0]!.custom_marker_id
+    );
+    expect(await labResults.listLabMarkers(user)).toHaveLength(1);
+  });
 
   it('retires only keyed empty reports, removes unkeyed empty reports and keeps live reports on upgrade', async () => {
     const user = await owner();

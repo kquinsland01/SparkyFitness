@@ -9,6 +9,7 @@ import {
   Merge,
   MoreVertical,
   Pencil,
+  FileText,
   Plus,
   Trash2,
   Type,
@@ -38,8 +39,8 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Skeleton } from '@/components/ui/skeleton';
+import { useActiveUser } from '@/contexts/ActiveUserContext';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { useAuth } from '@/hooks/useAuth';
 import { toast } from '@/hooks/use-toast';
 import { useProfileQuery } from '@/hooks/Settings/useProfile';
 import {
@@ -48,6 +49,7 @@ import {
   useDeleteLabMarker,
   useDeleteLabResult,
   useLabHistory,
+  useLabReports,
   useLabMarkerNames,
   useLabMarkers,
   useLatestLabResults,
@@ -56,26 +58,47 @@ import LabImportDialog from './LabImportDialog';
 import ClinicalRecordImportDialog from '@/pages/Settings/ClinicalRecordImportDialog';
 import { invalidateClinicalRecords } from '@/hooks/ClinicalRecords/useClinicalRecords';
 import LabMarkerChart from './LabMarkerChart';
+import { LabReportHistory, LabReportViewer } from './LabReportHistory';
+import LabReportEditor from './LabReportEditor';
 import LabResultDialog from './LabResultDialog';
+import { usePreferences } from '@/contexts/PreferencesContext';
+import { formatLabRange, labResultText, formatLabTime } from './labFormat';
 import LabMarkerMergeDialog from './LabMarkerMergeDialog';
 import LabMarkerRenameDialog from './LabMarkerRenameDialog';
 import LabResultMoveDialog from './LabResultMoveDialog';
 import LabResultsByDate from './LabResultsByDate';
 import { LabFastingBadge } from './LabFastingControl';
-import { formatLabRange, labResultText } from './labFormat';
 
 const statusVariant = (status: string) =>
   status === 'in_range' ? 'secondary' : 'destructive';
 
 const Labs = () => {
+  const { activeUserId, hasWritePermission } = useActiveUser();
+  const writable = hasWritePermission('checkin');
+  return activeUserId ? (
+    <ProfileLabs
+      key={activeUserId + String(writable)}
+      owner={activeUserId}
+      writable={writable}
+    />
+  ) : null;
+};
+const ProfileLabs = ({
+  owner,
+  writable,
+}: {
+  owner: string;
+  writable: boolean;
+}) => {
   const { t } = useTranslation();
+  const { timeFormat } = usePreferences();
   const queryClient = useQueryClient();
-  const { user } = useAuth();
-  const profile = useProfileQuery(user?.id);
+
+  const profile = useProfileQuery(owner, { pinOwner: true });
   const sex = labSexFromGender(profile.data?.gender);
 
-  const customMarkers = useLabMarkers();
-  const latest = useLatestLabResults();
+  const customMarkers = useLabMarkers(owner);
+  const latest = useLatestLabResults(owner);
 
   // Built-in markers are named from the catalog, or by the user's own name
   // for them.
@@ -89,7 +112,7 @@ const Labs = () => {
       ),
     [t]
   );
-  const markerNames = useLabMarkerNames();
+  const markerNames = useLabMarkerNames(owner);
   const labels: LabMarkerLabels = useMemo(
     () => withLabMarkerNames(catalogLabels, markerNames.data ?? []),
     [catalogLabels, markerNames.data]
@@ -104,7 +127,14 @@ const Labs = () => {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selected = markers.find((m) => m.id === selectedId) ?? null;
 
+  const [offset, setOffset] = useState(0);
+
+  const [reportId, setReportId] = useState<string | null>(null);
+  const [groupOpen, setGroupOpen] = useState(false);
+  const reports = useLabReports(offset, owner);
   const [addOpen, setAddOpen] = useState(false);
+  const addResult = () =>
+    reports.data ? setGroupOpen(true) : setAddOpen(true);
   const [importOpen, setImportOpen] = useState(false);
   const [clinicalImportOpen, setClinicalImportOpen] = useState(false);
   const [editing, setEditing] = useState<LabResultResponse | null>(null);
@@ -113,7 +143,8 @@ const Labs = () => {
   );
   const [deleteMarker, setDeleteMarker] = useState(false);
   const [deleteImports, setDeleteImports] = useState(false);
-  const [view, setView] = useState<'marker' | 'date'>('marker');
+  const [view, setView] = useState<'marker' | 'date' | 'report'>('marker');
+  const showReports = view === 'report';
   const [renameOpen, setRenameOpen] = useState(false);
   const [moving, setMoving] = useState<LabResultResponse | null>(null);
   const [merge, setMerge] = useState<{ source: LabMarker | null } | null>(null);
@@ -121,11 +152,12 @@ const Labs = () => {
 
   const history = useLabHistory(
     selected ? labMarkerQueryFromId(selected.id) : null,
-    selected?.id ?? ''
+    selected?.id ?? '',
+    owner
   );
-  const deleteResultMutation = useDeleteLabResult();
-  const deleteMarkerMutation = useDeleteLabMarker();
-  const deleteImportsMutation = useDeleteLabImports();
+  const deleteResultMutation = useDeleteLabResult(owner);
+  const deleteMarkerMutation = useDeleteLabMarker(owner);
+  const deleteImportsMutation = useDeleteLabImports(owner);
 
   const allResults = history.data ?? [];
   const {
@@ -141,6 +173,7 @@ const Labs = () => {
   const chartUnit = lastPlotted?.unit ?? '';
 
   const statusLabel = (result: LabResultResponse, marker: LabMarker) => {
+    if (result.value_text) return null;
     const status = labResultStatus(
       result,
       marker === selected ? fallback : marker
@@ -159,7 +192,41 @@ const Labs = () => {
     );
   };
 
-  const loading = customMarkers.isLoading || latest.isLoading;
+  const editAction = (result: LabResultResponse) => {
+    const linked = reports.data && result.report_id;
+    const imported = (result.report_origin ?? result.source) !== 'manual';
+    // Linked imports can carry per-result corrections alongside the header.
+    const allowEdit =
+      writable &&
+      (!result.report_id ||
+        (reports.data === null && !reports.isError) ||
+        (linked && imported));
+    return (
+      <>
+        {linked && (
+          <Button
+            size="icon"
+            variant="ghost"
+            aria-label={t('labs.report.open', 'Open report')}
+            onClick={() => setReportId(linked)}
+          >
+            <FileText className="size-4" />
+          </Button>
+        )}
+        {allowEdit && (
+          <Button
+            size="icon"
+            variant="ghost"
+            aria-label={t('common.edit', 'Edit')}
+            onClick={() => setEditing(result)}
+          >
+            <Pencil className="size-4" />
+          </Button>
+        )}
+      </>
+    );
+  };
+  const loading = customMarkers.isPending || latest.isPending;
   // Built from empty data, a failed load would look like no results at all.
   const loadFailed = customMarkers.isError || latest.isError;
 
@@ -169,65 +236,110 @@ const Labs = () => {
         <h1 className="text-2xl font-semibold">
           {t('nav.labs', 'Lab results')}
         </h1>
-        <div className="flex items-center gap-2">
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="outline" className="flex items-center gap-1.5">
-                <FileUp className="h-4 w-4" />
-                <span>{t('labs.import.dataCta', 'Import data')}</span>
-                <ChevronDown className="h-3.5 w-3.5 opacity-60" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-56">
-              <DropdownMenuItem
-                onSelect={() => setImportOpen(true)}
-                className="cursor-pointer"
-              >
-                <FileUp className="mr-2 h-4 w-4" />
-                <span>
-                  {t('labs.import.fromReport', 'From a report (PDF / image)')}
-                </span>
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                onSelect={() => setClinicalImportOpen(true)}
-                className="cursor-pointer"
-              >
-                <FileSpreadsheet className="mr-2 h-4 w-4" />
-                <span>
-                  {t('labs.import.clinicalRecord', 'From C-CDA (XML / zip)')}
-                </span>
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+        {writable && (
+          <div className="flex flex-wrap items-center gap-2">
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="outline" className="flex items-center gap-1.5">
+                  <FileUp className="h-4 w-4" />
+                  <span>{t('labs.import.dataCta', 'Import data')}</span>
+                  <ChevronDown className="h-3.5 w-3.5 opacity-60" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-56">
+                <DropdownMenuItem
+                  onSelect={() => setImportOpen(true)}
+                  className="cursor-pointer"
+                >
+                  <FileUp className="mr-2 h-4 w-4" />
+                  <span>
+                    {t('labs.import.fromReport', 'From a report (PDF / image)')}
+                  </span>
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onSelect={() => setClinicalImportOpen(true)}
+                  className="cursor-pointer"
+                >
+                  <FileSpreadsheet className="mr-2 h-4 w-4" />
+                  <span>
+                    {t('labs.import.clinicalRecord', 'From C-CDA (XML / zip)')}
+                  </span>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
 
-          <Button onClick={() => setAddOpen(true)}>
-            <Plus className="mr-2 h-4 w-4" />
-            {t('labs.add', 'Add lab result')}
-          </Button>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label={t('labs.moreActions', 'More actions')}
-              >
-                <MoreVertical className="h-4 w-4" />
+            {reports.isPending || reports.isError || loading || loadFailed ? (
+              <Skeleton className="h-10 w-32" />
+            ) : (
+              <Button onClick={addResult}>
+                <Plus className="mr-2 h-4 w-4" />
+                {t('labs.add', 'Add lab result')}
               </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem onSelect={() => setMerge({ source: selected })}>
-                <Merge className="mr-2 h-4 w-4" />
-                {t('labs.merge.menu', 'Merge markers…')}
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => setDeleteImports(true)}>
-                {t('labs.import.deleteTitle', 'Delete imported results')}
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
+            )}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label={t('labs.moreActions', 'More actions')}
+                >
+                  <MoreVertical className="h-4 w-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem
+                  onSelect={() => setMerge({ source: selected })}
+                >
+                  <Merge className="mr-2 h-4 w-4" />
+                  {t('labs.merge.menu', 'Merge markers…')}
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => setDeleteImports(true)}>
+                  {t('labs.import.deleteTitle', 'Delete imported results')}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        )}
       </div>
+      {reports.isError && (
+        <Button variant="outline" onClick={() => reports.refetch()}>
+          {t('labs.report.retry', 'Could not load reports. Retry')}
+        </Button>
+      )}
 
-      {loading ? (
+      <Tabs value={view} onValueChange={(next) => setView(next as typeof view)}>
+        <TabsList>
+          <TabsTrigger value="marker">
+            {t('labs.view.byMarker', 'By marker')}
+          </TabsTrigger>
+          <TabsTrigger value="date">
+            {t('labs.view.byDate', 'By date')}
+          </TabsTrigger>
+          {(reports.data || showReports) && (
+            <TabsTrigger value="report">
+              {t('labs.report.byReport', 'By report')}
+            </TabsTrigger>
+          )}
+        </TabsList>
+      </Tabs>
+      {showReports ? (
+        reports.data ? (
+          <LabReportHistory
+            reports={reports.data}
+            offset={offset}
+            setOffset={setOffset}
+            markers={markers}
+            labels={labels}
+            onOpen={setReportId}
+          />
+        ) : reports.isPending ? (
+          <Skeleton className="h-48 w-full" />
+        ) : (
+          <Button onClick={() => reports.refetch()}>
+            {t('common.retry', 'Retry')}
+          </Button>
+        )
+      ) : loading ? (
         <Skeleton className="h-48 w-full" />
       ) : loadFailed ? (
         <Card>
@@ -249,25 +361,13 @@ const Labs = () => {
         </Card>
       ) : (
         <>
-          <Tabs
-            value={view}
-            onValueChange={(next) => setView(next as 'marker' | 'date')}
-          >
-            <TabsList>
-              <TabsTrigger value="marker">
-                {t('labs.view.byMarker', 'By marker')}
-              </TabsTrigger>
-              <TabsTrigger value="date">
-                {t('labs.view.byDate', 'By date')}
-              </TabsTrigger>
-            </TabsList>
-          </Tabs>
           {view === 'date' ? (
             <LabResultsByDate
               markers={markers}
               labels={labels}
               statusLabel={statusLabel}
-              onEdit={setEditing}
+              owner={owner}
+              editAction={editAction}
               onOpenMarker={(id) => {
                 setSelectedId(id);
                 setFastingFilter('all');
@@ -301,7 +401,15 @@ const Labs = () => {
                             </div>
                             <div className="text-xs text-muted-foreground">
                               {marker.latest
-                                ? marker.latest.entry_date
+                                ? [
+                                    marker.latest.entry_date,
+                                    formatLabTime(
+                                      marker.latest.collected_time,
+                                      timeFormat
+                                    ),
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ')
                                 : t('labs.noResults', 'No results')}
                             </div>
                           </div>
@@ -324,42 +432,48 @@ const Labs = () => {
                 <Card>
                   <CardHeader className="flex flex-row items-center justify-between space-y-0">
                     <CardTitle className="text-lg">{selected.name}</CardTitle>
-                    <div className="flex gap-2">
-                      <Button size="sm" onClick={() => setAddOpen(true)}>
-                        <Plus className="mr-1 h-4 w-4" />
-                        {t('labs.add', 'Add lab result')}
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        aria-label={t('labs.rename.title', 'Rename marker')}
-                        onClick={() => setRenameOpen(true)}
-                      >
-                        <Type className="h-4 w-4" />
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        aria-label={t(
-                          'labs.merge.withThis',
-                          'Merge this marker into another'
-                        )}
-                        onClick={() => setMerge({ source: selected })}
-                      >
-                        <Merge className="h-4 w-4" />
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        aria-label={t(
-                          'labs.deleteMarker',
-                          'Delete marker and all results'
-                        )}
-                        onClick={() => setDeleteMarker(true)}
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </Button>
-                    </div>
+                    {writable && (
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          size="sm"
+                          disabled={reports.isPending || reports.isError}
+                          onClick={addResult}
+                        >
+                          <Plus className="mr-1 h-4 w-4" />
+                          {t('labs.add', 'Add lab result')}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          aria-label={t('labs.rename.title', 'Rename marker')}
+                          onClick={() => setRenameOpen(true)}
+                        >
+                          <Type className="h-4 w-4" />
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          aria-label={t(
+                            'labs.merge.withThis',
+                            'Merge this marker into another'
+                          )}
+                          onClick={() => setMerge({ source: selected })}
+                        >
+                          <Merge className="h-4 w-4" />
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          aria-label={t(
+                            'labs.deleteMarker',
+                            'Delete marker and all results'
+                          )}
+                          onClick={() => setDeleteMarker(true)}
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      </div>
+                    )}
                   </CardHeader>
                   <CardContent className="space-y-4">
                     {formatLabRange(range.low, range.high, chartUnit) && (
@@ -462,7 +576,15 @@ const Labs = () => {
                                       )}
                                   </div>
                                   <div className="text-xs text-muted-foreground">
-                                    {result.entry_date}
+                                    {[
+                                      result.entry_date,
+                                      formatLabTime(
+                                        result.collected_time,
+                                        timeFormat
+                                      ),
+                                    ]
+                                      .filter(Boolean)
+                                      .join(' · ')}
                                     {result.lab_name
                                       ? ` · ${result.lab_name}`
                                       : ''}
@@ -471,36 +593,33 @@ const Labs = () => {
                                 <div className="flex items-center gap-1">
                                   <LabFastingBadge fasting={result.fasting} />
                                   {statusLabel(result, selected)}
-                                  <Button
-                                    size="icon"
-                                    variant="ghost"
-                                    aria-label={t('common.edit', 'Edit')}
-                                    onClick={() => setEditing(result)}
-                                  >
-                                    <Pencil className="h-4 w-4" />
-                                  </Button>
-                                  <Button
-                                    size="icon"
-                                    variant="ghost"
-                                    aria-label={t(
-                                      'labs.move.title',
-                                      'Move result'
-                                    )}
-                                    onClick={() => setMoving(result)}
-                                  >
-                                    <ArrowRightLeft className="h-4 w-4" />
-                                  </Button>
-                                  <Button
-                                    size="icon"
-                                    variant="ghost"
-                                    aria-label={t(
-                                      'labs.deleteTitle',
-                                      'Delete result'
-                                    )}
-                                    onClick={() => setDeleteResult(result)}
-                                  >
-                                    <Trash2 className="h-4 w-4" />
-                                  </Button>
+                                  {editAction(result)}
+                                  {writable && (
+                                    <>
+                                      <Button
+                                        size="icon"
+                                        variant="ghost"
+                                        aria-label={t(
+                                          'labs.move.title',
+                                          'Move result'
+                                        )}
+                                        onClick={() => setMoving(result)}
+                                      >
+                                        <ArrowRightLeft className="h-4 w-4" />
+                                      </Button>
+                                      <Button
+                                        size="icon"
+                                        variant="ghost"
+                                        aria-label={t(
+                                          'labs.deleteTitle',
+                                          'Delete result'
+                                        )}
+                                        onClick={() => setDeleteResult(result)}
+                                      >
+                                        <Trash2 className="h-4 w-4" />
+                                      </Button>
+                                    </>
+                                  )}
                                 </div>
                               </li>
                             ))}
@@ -524,8 +643,45 @@ const Labs = () => {
         </>
       )}
 
+      {groupOpen && (
+        <LabReportEditor
+          owner={owner}
+          markers={markers}
+          labels={labels}
+          sex={sex}
+          initial={view === 'marker' ? selected : null}
+          onClose={() => {
+            setGroupOpen(false);
+            setOffset(0);
+          }}
+        />
+      )}
+      {reportId && (
+        <LabReportViewer
+          owner={owner}
+          writable={writable}
+          catalogState={loadFailed ? 'error' : loading ? 'loading' : 'ready'}
+          retryCatalog={() => {
+            void customMarkers.refetch();
+            void latest.refetch();
+          }}
+          key={reportId}
+          id={reportId}
+          markers={markers}
+          labels={labels}
+          sex={sex}
+          onClose={() => setReportId(null)}
+          onMarker={(id) => {
+            setSelectedId(id);
+            setView('marker');
+            setFastingFilter('all');
+            setReportId(null);
+          }}
+        />
+      )}
       {(addOpen || editing) && (
         <LabResultDialog
+          owner={owner}
           key={editing?.id ?? selected?.id ?? 'new'}
           open
           onOpenChange={(open) => {
@@ -544,6 +700,7 @@ const Labs = () => {
 
       {moving && (
         <LabResultMoveDialog
+          owner={owner}
           result={moving}
           markers={markers}
           labels={labels}
@@ -553,6 +710,7 @@ const Labs = () => {
 
       {renameOpen && selected && (
         <LabMarkerRenameDialog
+          owner={owner}
           marker={selected}
           catalogName={
             selected.markerKey &&
@@ -570,6 +728,7 @@ const Labs = () => {
 
       {merge && (
         <LabMarkerMergeDialog
+          owner={owner}
           markers={labMergeDestinations(markers, labels, sex)}
           initialSource={merge.source}
           onOpenChange={(open) => !open && setMerge(null)}
@@ -582,6 +741,7 @@ const Labs = () => {
 
       {importOpen && (
         <LabImportDialog
+          owner={owner}
           open
           onOpenChange={setImportOpen}
           markers={markers}
@@ -592,6 +752,7 @@ const Labs = () => {
 
       {clinicalImportOpen && (
         <ClinicalRecordImportDialog
+          owner={owner}
           open
           onOpenChange={setClinicalImportOpen}
           onImportComplete={() => {
@@ -641,8 +802,8 @@ const Labs = () => {
         onOpenChange={setDeleteImports}
         title={t('labs.import.deleteTitle', 'Delete imported results')}
         description={t(
-          'labs.import.deleteMessage',
-          'Delete every result that was imported from a report, and any marker of your own left empty? Results you entered yourself are kept.'
+          'labs.import.deleteReportsMessage',
+          'Delete all imported reports and any results added to them later? Custom markers left empty by this action will also be deleted. Manual reports and standalone results are kept.'
         )}
         variant="destructive"
         confirmLabel={t('common.delete', 'Delete')}

@@ -137,8 +137,8 @@ export const importLabReport = (
   });
 
 /**
- * Deletes every imported report with its results, and any of your own markers
- * that leaves empty. Results you entered by hand are kept.
+ * Deletes imported reports, including later additions, and custom markers
+ * left empty. Manual reports and standalone results are kept.
  * DELETE /api/v2/lab-results/imports
  */
 export const deleteLabImports = (): Promise<DeleteLabImportsResponse> =>
