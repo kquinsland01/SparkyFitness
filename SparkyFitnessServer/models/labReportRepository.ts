@@ -159,7 +159,9 @@ export function updateLabReport(
     )
       ? await loadAliasLookups(client, userId)
       : [];
-    for (const { row, position } of orderedRows(data.results)) {
+    for (const { row, position, selectedMarkerIds } of orderedRows(
+      data.results
+    )) {
       if (row.id) {
         // Some older imports have individual date/lab corrections. Leave each
         // one in place unless the corresponding header field actually changed.
@@ -224,6 +226,7 @@ export function updateLabReport(
             time,
             createdAt: previous.created_at,
             revision: previous.revision + 1,
+            selectedMarkerIds,
             origin: previous.origin,
           },
           aliases

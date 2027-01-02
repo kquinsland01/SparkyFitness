@@ -36,14 +36,20 @@ function choiceFor(marker: LabMarker): Choice {
   return { kind: 'new', name: marker.name };
 }
 
-export function markerIdentity(marker: Choice, markers: LabMarker[] = []) {
-  if (marker.kind === 'new') {
-    const existing = markers.find(
-      (m) =>
-        m.markerId && m.name.toLowerCase() === marker.name.trim().toLowerCase()
-    );
-    if (existing) return existing.id;
-  }
+// Pin a name that the refreshed catalog can now resolve to the same ID
+// used for duplicate confirmation. A later rename cannot redirect this save.
+export function reviewedMarker(marker: Choice, markers: LabMarker[]): Choice {
+  if (marker.kind === 'builtin') return marker;
+  const existing = markers.find((m) =>
+    marker.kind === 'custom'
+      ? m.markerId === marker.id
+      : m.markerId && m.name.toLowerCase() === marker.name.trim().toLowerCase()
+  );
+  return existing ? choiceFor(existing) : marker;
+}
+
+export function markerIdentity(choice: Choice, markers: LabMarker[] = []) {
+  const marker = reviewedMarker(choice, markers);
   return marker.kind === 'builtin'
     ? 'builtin:' + marker.key
     : marker.kind === 'custom'

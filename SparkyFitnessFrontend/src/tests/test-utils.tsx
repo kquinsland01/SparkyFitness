@@ -37,6 +37,7 @@ const createTestQueryClient = () =>
     }),
     mutationCache: new MutationCache({
       onError: (err, variables, _context, mutation) => {
+        if (mutation.meta?.silentError) return;
         const resolvedErrorMessage = resolveMessage(
           mutation.meta?.errorMessage,
           err,

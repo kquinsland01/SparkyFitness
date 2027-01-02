@@ -36,6 +36,7 @@ import {
   copyReference,
   previousReference,
   chooseReportMarker,
+  reviewedMarker,
   markerIdentity,
   newRow,
   prepareRow,
@@ -111,7 +112,10 @@ export default function LabReportEditor({
     identities.map((id) => (duplicates.has(id) ? id : null))
   );
   const confirmed = confirmedRows === repeatedRows;
-  const prepared = rows.map(prepareRow);
+  const reviewRows = rows.map((row) =>
+    row.marker ? { ...row, marker: reviewedMarker(row.marker, markers) } : row
+  );
+  const prepared = reviewRows.map(prepareRow);
   const patch = (i: number, change: Partial<ReportRow>) => {
     setRows((prev) =>
       prev.map((r, index) => (index === i ? { ...r, ...change } : r))
@@ -169,6 +173,7 @@ export default function LabReportEditor({
       }
       setSubmitted({ body: parsed.data });
     }
+    setRows(reviewRows);
     setConfirmedRows(null);
   };
   const submit = async () => {
@@ -187,6 +192,60 @@ export default function LabReportEditor({
     } catch (cause) {
       const failure = labReportError(cause);
       const status = failure?.status;
+      // Older report servers return an untyped 409 for a reserved name.
+      // A rejected first POST has no saved revision to reopen.
+      if (status === 409 && !submitted.id && !uncertain) {
+        setSubmitted(null);
+        setError(
+          t(
+            'labs.report.createConflict',
+            'This report could not be created. Check for a marker name already in use and review the report again.'
+          )
+        );
+        return;
+      }
+      if (status === 409 && !submitted.id) {
+        setStale(true);
+        setError(
+          t(
+            'labs.report.checkHistory',
+            'The previous save could not be verified. Close and check your report history before trying again.'
+          )
+        );
+        return;
+      }
+      // Both marker checks run after replay and revision checks. A typed
+      // rejection means the write rolled back, even on a retry.
+      const data = failure?.data;
+      const position =
+        data && typeof data === 'object' && 'position' in data
+          ? data.position
+          : undefined;
+      const changed = failure?.code === 'LAB_MARKER_CHANGED';
+      if (
+        status === 400 &&
+        (changed || failure?.code === 'LAB_MARKER_NAME_TAKEN') &&
+        typeof position === 'number' &&
+        rows[position]
+      ) {
+        setUncertain(false);
+        setSubmitted(null);
+        if (changed) patch(position, { changingMarker: true });
+        setError(
+          changed
+            ? t(
+                'labs.report.markerChanged',
+                'Measurement {{number}} now matches another marker in this report. Select the marker again.',
+                { number: position + 1 }
+              )
+            : t(
+                'labs.report.nameTaken',
+                'Measurement {{number}} uses a name reserved for a built-in marker. Choose that marker or change the name.',
+                { number: position + 1 }
+              )
+        );
+        return;
+      }
       if (status === 409 || status === 404 || status === 403) {
         setStale(true);
         setError(
@@ -208,23 +267,11 @@ export default function LabReportEditor({
         !uncertain
       ) {
         setSubmitted(null);
-        const data = failure?.data;
-        const position =
-          data && typeof data === 'object' && 'position' in data
-            ? data.position
-            : undefined;
         setError(
-          failure?.code === 'LAB_MARKER_NAME_TAKEN' &&
-            typeof position === 'number'
-            ? t(
-                'labs.report.nameTaken',
-                'Measurement {{number}} uses a name reserved for a built-in marker. Choose that marker or change the name.',
-                { number: position + 1 }
-              )
-            : t(
-                'labs.report.invalid',
-                'Check the measurements, units and collection details.'
-              )
+          t(
+            'labs.report.invalid',
+            'Check the measurements, units and collection details.'
+          )
         );
       } else {
         // Retrying an unknown outcome must use the same key and exact payload.

@@ -4,6 +4,8 @@ import {
 } from '@/api/ClinicalRecords/clinicalRecordsApi';
 import { getProfileData } from '@/api/Settings/profileService';
 import {
+  saveLabReport,
+  deleteLabReport,
   scanLabReport,
   deleteLabImports,
   deleteBuiltinMarkerResults,
@@ -109,6 +111,23 @@ it('gives up at the deadline and aborts the request still waiting', async () => 
   const assertion = expect(promise).rejects.toMatchObject({ status: 504 });
   await jest.advanceTimersByTimeAsync(36 * 60_000);
   await assertion;
+});
+
+it('leaves report write errors to the editor and delete confirmation', async () => {
+  await saveLabReport(
+    {
+      id: JOB,
+      body: {
+        revision: 1,
+        results: [{ marker_key: 'hdl', unit: 'mg/dL', value_numeric: 62 }],
+      },
+    },
+    'owner'
+  );
+  await deleteLabReport({ id: JOB, revision: 2 }, 'owner');
+  expect(mockApiCall).toHaveBeenCalledTimes(2);
+  for (const [, options] of mockApiCall.mock.calls)
+    expect(options.suppressErrorToast).toBe(true);
 });
 
 it('pins single and bulk deletion to the owner on screen', async () => {

@@ -5,6 +5,12 @@ export class ValidationError extends Error {
   }
 }
 
+export class ReportMarkerChangedError extends ValidationError {
+  constructor(readonly position: number) {
+    super('A proposed marker now matches another measurement in this report.');
+  }
+}
+
 export class ReportMarkerNameTakenError extends Error {
   readonly code = '23505';
   constructor(readonly position: number) {

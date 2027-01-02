@@ -317,6 +317,7 @@ export const useLabReport = (id: string, owner: string, enabled: boolean) =>
 export const useSaveLabReport = (owner: string) => {
   const client = useQueryClient();
   return useMutation({
+    meta: { silentError: true },
     mutationFn: (request: Parameters<typeof labApi.saveLabReport>[0]) =>
       labApi.saveLabReport(request, owner),
     onSettled: () => invalidateLabs(client),
@@ -327,6 +328,7 @@ export const useSaveLabReport = (owner: string) => {
 export const useDeleteLabReport = (owner: string) => {
   const client = useQueryClient();
   return useMutation({
+    meta: { silentError: true },
     mutationFn: (request: Parameters<typeof labApi.deleteLabReport>[0]) =>
       labApi.deleteLabReport(request, owner),
     onSettled: () => invalidateLabs(client),

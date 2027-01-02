@@ -50,6 +50,7 @@ import {
   deleteLabReport,
 } from '../../models/labReportRepository.js';
 import {
+  ReportMarkerChangedError,
   ReportMarkerNameTakenError,
   UnknownLabMarkerError,
 } from '../../utils/errors.js';
@@ -1226,6 +1227,13 @@ router.use(
     res: Response,
     next: express.NextFunction
   ) => {
+    if (error instanceof ReportMarkerChangedError) {
+      return res.status(400).json({
+        error: error.message,
+        code: 'LAB_MARKER_CHANGED',
+        position: error.position,
+      });
+    }
     if (error instanceof ReportMarkerNameTakenError) {
       return res.status(400).json({
         error: error.message,

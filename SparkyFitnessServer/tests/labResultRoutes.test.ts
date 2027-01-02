@@ -4,6 +4,7 @@ import request from 'supertest';
 import express from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import {
+  ReportMarkerChangedError,
   ReportMarkerNameTakenError,
   UnknownLabMarkerError,
 } from '../utils/errors.js';
@@ -674,6 +675,30 @@ describe('POST /api/v2/lab-results/reports', () => {
       code: 'LAB_MARKER_NAME_TAKEN',
       position: 0,
     });
+  });
+  it('identifies a newly conflicting custom marker by its draft position', async () => {
+    vi.mocked(labRepo.createLabReport).mockRejectedValueOnce(
+      new ReportMarkerChangedError(1)
+    );
+    const res = await request(app)
+      .post(path)
+      .send({
+        ...body,
+        results: [
+          {
+            custom_marker_id: uuidv4(),
+            value_numeric: 1,
+            explicit_marker: true,
+          },
+          {
+            custom_marker_name: 'Panel B',
+            value_numeric: 2,
+            explicit_marker: true,
+          },
+        ],
+      })
+      .expect(400);
+    expect(res.body).toMatchObject({ code: 'LAB_MARKER_CHANGED', position: 1 });
   });
   it('returns the row of an unavailable custom marker', async () => {
     vi.mocked(labRepo.createLabReport).mockRejectedValueOnce(

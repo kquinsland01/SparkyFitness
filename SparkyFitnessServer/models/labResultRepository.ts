@@ -1,6 +1,7 @@
 import type { PoolClient } from 'pg';
 import { labReportOriginSchema } from '@workspace/shared';
 import {
+  ReportMarkerChangedError,
   ReportMarkerNameTakenError,
   UnknownLabMarkerError,
 } from '../utils/errors.js';
@@ -534,6 +535,7 @@ export async function insertResult(
     createdAt: string;
     revision: number;
     origin: LabReportDetail['report']['origin'];
+    selectedMarkerIds?: ReadonlySet<string>;
     clinicalSourceKey?: string;
     timestampSourceKey?: string;
   },
@@ -579,6 +581,11 @@ export async function insertResult(
       },
       actor
     );
+    // The editor sends IDs for known markers, including acknowledged repeats.
+    // A proposed name may have been claimed by a selected marker since review.
+    // Resolve under the write lock and roll back the whole draft on a collision.
+    if (data.explicit_marker && group?.selectedMarkerIds?.has(customMarkerId))
+      throw new ReportMarkerChangedError(group.position);
     if (data.explicit_marker)
       await dropNameAlias(client, userId, data.custom_marker_name);
   }
@@ -822,12 +829,18 @@ export function orderedRows<
     custom_marker_name?: string | null;
   },
 >(rows: T[]) {
+  const selectedMarkerIds = new Set(
+    rows.flatMap((row) =>
+      row.custom_marker_id ? [row.custom_marker_id.toLowerCase()] : []
+    )
+  );
   // Consistent marker lock order across overlapping batches, while keeping
   // the original position of every row in storage and the response.
   return rows
     .map((row, position) => ({
       row,
       position,
+      selectedMarkerIds,
       key: row.custom_marker_id ?? row.custom_marker_name?.toLowerCase() ?? '',
     }))
     .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
@@ -1024,7 +1037,9 @@ async function writeReport(
   const report = mapRowToReport(inserted.rows[0]);
   const results: LabResultResponse[] = [];
   const aliases = await loadAliasLookups(client, userId);
-  for (const { row, position } of orderedRows(data.results)) {
+  for (const { row, position, selectedMarkerIds } of orderedRows(
+    data.results
+  )) {
     const saved = await insertResult(
       client,
       userId,
@@ -1041,6 +1056,7 @@ async function writeReport(
         time: data.collected_time ?? null,
         createdAt: report.created_at,
         revision: report.revision,
+        selectedMarkerIds: origin === 'manual' ? selectedMarkerIds : undefined,
         origin: report.origin,
         clinicalSourceKey: row.clinicalSourceKey,
         timestampSourceKey: row.timestampSourceKey,

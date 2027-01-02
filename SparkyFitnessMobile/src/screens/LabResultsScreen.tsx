@@ -42,9 +42,9 @@ const LabResultsScreen: React.FC<Props> = ({ navigation }) => {
   const confirmDeleteImports = () => {
     Alert.alert(
       t('labs.import.deleteTitle', { defaultValue: 'Delete imported results' }),
-      t('labs.import.deleteMessage', {
+      t('labs.import.deleteReportsMessage', {
         defaultValue:
-          'Delete every result that was imported from a report, and any marker of your own left empty? Results you entered yourself are kept.',
+          'Delete all imported reports and any results added to them later? Custom markers left empty by this action will also be deleted. Manual reports and standalone results are kept.',
       }),
       [
         {

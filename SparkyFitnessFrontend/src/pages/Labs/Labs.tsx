@@ -194,29 +194,36 @@ const ProfileLabs = ({
 
   const editAction = (result: LabResultResponse) => {
     const linked = reports.data && result.report_id;
-    if (
-      !linked &&
-      (!writable ||
-        (result.report_id && (reports.isError || reports.isPending)))
-    )
-      return null;
+    const imported = (result.report_origin ?? result.source) !== 'manual';
+    // Linked imports can carry per-result corrections alongside the header.
+    const allowEdit =
+      writable &&
+      (!result.report_id ||
+        (reports.data === null && !reports.isError) ||
+        (linked && imported));
     return (
-      <Button
-        size="icon"
-        variant="ghost"
-        aria-label={
-          linked
-            ? t('labs.report.open', 'Open report')
-            : t('common.edit', 'Edit')
-        }
-        onClick={() => (linked ? setReportId(linked) : setEditing(result))}
-      >
-        {linked ? (
-          <FileText className="size-4" />
-        ) : (
-          <Pencil className="size-4" />
+      <>
+        {linked && (
+          <Button
+            size="icon"
+            variant="ghost"
+            aria-label={t('labs.report.open', 'Open report')}
+            onClick={() => setReportId(linked)}
+          >
+            <FileText className="size-4" />
+          </Button>
         )}
-      </Button>
+        {allowEdit && (
+          <Button
+            size="icon"
+            variant="ghost"
+            aria-label={t('common.edit', 'Edit')}
+            onClick={() => setEditing(result)}
+          >
+            <Pencil className="size-4" />
+          </Button>
+        )}
+      </>
     );
   };
   const loading = customMarkers.isPending || latest.isPending;
@@ -795,7 +802,7 @@ const ProfileLabs = ({
         onOpenChange={setDeleteImports}
         title={t('labs.import.deleteTitle', 'Delete imported results')}
         description={t(
-          'labs.import.deleteMessage',
+          'labs.import.deleteReportsMessage',
           'Delete all imported reports and any results added to them later? Custom markers left empty by this action will also be deleted. Manual reports and standalone results are kept.'
         )}
         variant="destructive"

@@ -333,6 +333,7 @@ export const saveLabReport = (
       : '/v2/lab-results/reports',
     {
       headers: forProfile(owner),
+      suppressErrorToast: true,
       method: request.id ? 'PUT' : 'POST',
       body: request.body,
     }
@@ -351,5 +352,6 @@ export const deleteLabReport = (
   apiCall(`/v2/lab-results/reports/${id}`, {
     headers: forProfile(owner),
     method: 'DELETE',
+    suppressErrorToast: true,
     body: { revision },
   });

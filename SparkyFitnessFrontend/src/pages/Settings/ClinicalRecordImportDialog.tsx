@@ -1,4 +1,4 @@
-import { useState, useRef } from 'react';
+import { useLayoutEffect, useState, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useWebFeatures } from '@/hooks/Settings/useWebFeatures';
 import { Upload, Loader2, Activity, FlaskConical, Syringe } from 'lucide-react';
@@ -63,6 +63,16 @@ const ClinicalRecordImportDialog = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const previewGenRef = useRef(0);
   const importGenRef = useRef(0);
+
+  // Switching profiles unmounts the dialog without calling handleOpenChange.
+  // Ignore late previews and imports before they can toast or close a new draft.
+  useLayoutEffect(
+    () => () => {
+      previewGenRef.current++;
+      importGenRef.current++;
+    },
+    [owner]
+  );
 
   const { isShown } = useWebFeatures();
   const showLabs = isShown('labResults');

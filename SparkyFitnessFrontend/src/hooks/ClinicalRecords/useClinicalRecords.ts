@@ -39,6 +39,7 @@ export const invalidateClinicalRecords = (queryClient: QueryClient) => {
 
 export const usePreviewClinicalRecords = (owner?: string) =>
   useMutation({
+    meta: { silentError: true },
     mutationFn: (file: File) =>
       owner
         ? previewClinicalRecords(file, owner)
@@ -48,6 +49,7 @@ export const usePreviewClinicalRecords = (owner?: string) =>
 export const useExecuteClinicalImport = (owner?: string) => {
   const queryClient = useQueryClient();
   return useMutation({
+    meta: { silentError: true },
     mutationFn: (payload: ClinicalImportExecuteRequest) =>
       owner
         ? executeClinicalImport(payload, owner)

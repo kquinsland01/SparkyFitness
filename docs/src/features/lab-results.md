@@ -6,19 +6,19 @@ Your blood work in one place, each marker over time and against its range.
 
 **A marker** is one thing the lab measured: HbA1c, LDL, vitamin D. Built-in markers carry a unit and an adult reference range. You can add your own. A built-in marker appears once it has a result; your own markers always appear.
 
-## Add a result
+**Add a report on the web.** Open **Lab results** and choose **Add lab result**. Enter the lab, collection date and optional time once. Pick a marker or type a new name. Check the unit and enter the value.
 
-1. Open **Lab results** from the top bar.
-2. Press **Add lab result**.
-3. Pick a marker, or type a new name.
-4. Enter the date, the value, the unit and, if your report prints one, the range.
-5. Press **Save**. The result joins the marker's history.
+| Control | What it does |
+| --- | --- |
+| **Add another measurement** | Adds a row to the same report. Use the trash button to remove a row. |
+| **Reference range and notes** | Enter the bounds printed on this report. **Use previous reference** copies an earlier range when the units match. Changing to an incompatible unit clears the bounds. |
+| **Review report** | Check the values, units and ranges. To keep repeated measurements, tick **I know what I'm doing. Keep repeated measurements.** |
+| **Back** or **Save** | Go back to correct a row or save the whole report. If the connection drops, **Retry** resends the same request. |
+| **By marker** or **By date** | See the latest result for each marker or all results from one day. Use the pencil to correct a standalone or imported result individually. |
+| **By report** | Open one collection, even if you had several on the same day. **Edit report** lets you add or remove measurements. Changing the shared date or lab replaces that field on every row, including earlier corrections. |
+| **Delete report** | Removes that report and all its measurements after confirmation. |
 
-If **Save** stays grey, the date or the value is empty. That is the one thing to check.
-
-The unit and range start from your last result for that marker, or from the built-in default. Labs differ, so use the range printed on your report: it is saved with that result.
-
-Changing to a different unit clears both range fields, even if you edited one. Enter the bounds for the new unit before saving.
+**On mobile or with an older server**, enter one result at a time. The unit and range can start from your last result or a built-in default. Check both against your report before pressing **Save**.
 
 **The chart** uses the unit of the newest numeric result with a recorded unit in the selected history. Results with a different or missing unit stay in the list. Sparky never converts units. If a custom marker and all its results have no unit, the chart shows those numbers together. Each result uses its own range first. If it has none, the marker's range applies when the units match, including for a unitless custom marker.
 
@@ -30,16 +30,12 @@ When importing a report, the AI reads "Fasting: Yes/No" from the report and fill
 
 **Glucose** is a marker of its own, separate from **Fasting Glucose**: a report printing just "Glucose" goes to Glucose, and its fasting flag says whether it was taken fasting. Results imported as Fasting Glucose before this change stay there; to keep all your glucose results together, merge Fasting Glucose into Glucose (see below).
 
-## Viewing by date
-
-The Lab results page has two views: **By marker** (one row per marker, with its latest result) and **By date** (one group per day, listing every result taken that day). Use **By date** to see a whole panel from one blood draw together.
-
 ## Cleaning up markers
 
 - **Rename** a marker from its page. Renaming a built-in marker gives it your own name, which only you see; a report that prints that name is matched to it. **Use "…"** in the rename box goes back to the built-in name.
 - **Move** one result to another marker (the arrows button beside it) when a single result was filed under the wrong marker. The result keeps its value, unit and range.
 - **Merge** markers that are really the same test (for example "Glucose" and "Glucose, fasting"). Pick the marker to keep and the ones to fold into it, then **Preview**: it shows how many results will move, any results whose unit differs from the kept marker, and days that would end up with two results. **Merge** then moves every result to the kept marker and deletes your own markers that were merged in. A built-in marker can be merged in too; it is not deleted, it simply has no results left.
-- After a merge, the merged names are remembered: a later report import or a new result with one of those names goes straight to the kept marker, so the duplicates do not come back. Renaming a marker, or creating one, with a remembered name makes that name stand on its own again.
+- Later imports can match a merged name to the marker you kept. When you pick a marker in the web report editor, Sparky uses your choice. Creating or renaming a marker with a remembered name makes that name stand on its own again.
 
 
 ## Import a report
@@ -49,7 +45,7 @@ The Lab results page has two views: **By marker** (one row per marker, with its 
 - Each row is matched to a built-in marker, one of yours, or a new one, and says which: **Built-in**, **Your marker** or **New marker**.
 - Check or correct each value, and untick the rows you do not want.
 - Tap a row's name to pick another marker or correct its unit and range, then press **Done**. On the web, click the name, use **Change** to pick the marker and press **Apply**, or **Cancel** to leave the row as it was. **Save** stays off while a row's form is open. A row read as "Fasting Glucose (飯前血糖)" can go to the built-in Fasting Glucose this way. The unit and range printed on the report stay; the marker's own range fills in only when the report printed none, and not once you clear the unit. A unit can be up to 40 characters.
-- Two results for the same marker in one report are blocked. Picking another marker for one of them unblocks it.
+- When reviewing a scanned report, keep one row per marker. Uncheck a repeated row or correct its marker before saving.
 - A name longer than 120 characters cannot become a new marker: pick a marker for it, or add it under a shorter name.
 - A unit that differs from earlier results shows a warning. If a scanned report omits the unit, it stays blank unless Sparky confirms the built-in **BUN/Creatinine Ratio** or you select it. That marker uses **ratio**. You can correct or clear the unit before saving.
 
@@ -57,7 +53,7 @@ Nothing is saved until you confirm, and the report file itself is not kept. A re
 
 A C-CDA record works the same way: the extracted labs are previewed, matched to the built-in markers and imported with their own dates and ranges.
 
-**More actions** holds **Delete imported results**, which removes a whole import at once, and any of your markers it leaves empty. Results you typed are kept.
+**More actions** holds **Delete imported results**, which removes all imported reports, including measurements you added to them later. It also removes custom markers left empty by the deletion. Manual reports and standalone results are kept.
 
 ## Delete
 

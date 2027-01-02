@@ -8,6 +8,7 @@ import {
 import '@testing-library/jest-dom';
 import * as labApi from '@/api/Labs/labResultsApi';
 import { HttpApiError } from '@/api/api';
+import { toast } from '@/hooks/use-toast';
 import Labs from '@/pages/Labs/Labs';
 import { customMarker, first, result, wrapper } from './labsTestKit';
 
@@ -470,6 +471,9 @@ describe('Labs page', () => {
     fireEvent.click(
       await screen.findByRole('menuitem', { name: 'Delete imported results' })
     );
+    expect(
+      screen.getByText(/any results added to them later/)
+    ).toHaveTextContent('Manual reports and standalone results are kept');
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
 
     await waitFor(() =>
@@ -1032,6 +1036,65 @@ describe('grouped lab reports', () => {
     change('Lab', 'Test Lab');
     change('Result', '5.3');
   };
+  it.each([
+    ['By marker', 'imported'],
+    ['By date', 'csv'],
+  ] as const)(
+    'keeps per-result corrections available in %s for a linked %s report',
+    async (view, origin) => {
+      const corrected = {
+        ...detail.results[0]!,
+        report_origin: origin,
+        source: 'report' as const,
+        report_revision: 3,
+        lab_name: 'Other Lab',
+      };
+      api.listLabReports.mockResolvedValue([
+        { ...report, origin, result_count: 2, marker_ids: ['hba1c', 'hdl'] },
+      ]);
+      api.listLabResults.mockResolvedValue([corrected]);
+      api.listAllLabResults.mockResolvedValue([corrected]);
+      api.listLatestLabResults.mockResolvedValue([corrected]);
+      api.updateLabResult.mockResolvedValue(corrected);
+      renderPage();
+      await screen.findByRole('tab', { name: 'By report' });
+      if (view === 'By marker')
+        fireEvent.click(await screen.findByRole('button', { name: /HbA1c/ }));
+      else fireEvent.mouseDown(screen.getByRole('tab', { name: 'By date' }));
+      expect(
+        await screen.findByRole('button', { name: 'Open report' })
+      ).toBeVisible();
+      fireEvent.click(button('Edit'));
+      change('Lab', report.lab_name);
+      fireEvent.click(button('Save'));
+      await waitFor(() => expect(api.updateLabResult).toHaveBeenCalledTimes(1));
+      const [rowId, payload] = first(api.updateLabResult.mock.calls);
+      expect(rowId).toBe(corrected.id);
+      expect(payload).toMatchObject({
+        report_revision: 3,
+        lab_name: report.lab_name,
+      });
+      expect(payload).not.toHaveProperty('entry_date');
+      expect(api.saveLabReport).not.toHaveBeenCalled();
+    }
+  );
+
+  it('only opens the shared editor for a manual result even with a report source', async () => {
+    const manual = {
+      ...detail.results[0]!,
+      report_origin: 'manual' as const,
+      source: 'report' as const,
+    };
+    api.listLabResults.mockResolvedValue([manual]);
+    api.listLatestLabResults.mockResolvedValue([manual]);
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /HbA1c/ }));
+    expect(
+      await screen.findByRole('button', { name: 'Open report' })
+    ).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
+  });
+
   it('warns at entry and review but preserves the entered value and unit on save', async () => {
     await open();
     const notice = /Previous unit: %.*mmol\/mol/;
@@ -1264,6 +1327,128 @@ describe('grouped lab reports', () => {
       ]);
     }
   );
+
+  it('keeps a rejected first create editable after a legacy marker conflict', async () => {
+    await open();
+    change('Notes', 'preserve draft');
+    fireEvent.click(button('Add another measurement'));
+    change('Search markers', 'Panel A');
+    fireEvent.click(button('Add "Panel A" as a new marker'));
+    fireEvent.change(screen.getAllByLabelText('Result')[1]!, {
+      target: { value: '17' },
+    });
+    api.saveLabReport.mockRejectedValueOnce(new HttpApiError('Conflict', 409));
+    fireEvent.click(button('Review report'));
+    fireEvent.click(button('Save'));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Check for a marker name'
+    );
+    expect(screen.getAllByLabelText('Notes')[0]).toHaveValue('preserve draft');
+    expect(screen.getAllByLabelText('Result')[1]).toHaveValue('17');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Change' }).at(-1)!);
+    change('Search markers', 'Homocysteine');
+    fireEvent.click(button('Homocysteine Custom'));
+    fireEvent.click(button('Review report'));
+    fireEvent.click(button('Save'));
+    await waitFor(() => expect(api.saveLabReport).toHaveBeenCalledTimes(2));
+    expect(api.saveLabReport.mock.calls[1]?.[0].body.results[1]).toMatchObject({
+      custom_marker_id: customMarker().id,
+      value_numeric: 17,
+    });
+  });
+
+  it('allows correction after a retry returns a definitive marker rejection', async () => {
+    await open();
+    fireEvent.click(button('Add another measurement'));
+    change('Search markers', 'Panel A');
+    fireEvent.click(button('Add "Panel A" as a new marker'));
+    fireEvent.change(screen.getAllByLabelText('Result')[1]!, {
+      target: { value: '17' },
+    });
+    api.saveLabReport
+      .mockRejectedValueOnce(new Error('Lost response'))
+      .mockRejectedValueOnce(
+        new HttpApiError('Reserved', 400, 'LAB_MARKER_NAME_TAKEN', {
+          position: 1,
+        })
+      );
+    fireEvent.click(button('Review report'));
+    fireEvent.click(button('Save'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+    await screen.findByText(/Measurement 2 uses a name reserved/);
+    expect(toast).not.toHaveBeenCalled();
+    expect(api.saveLabReport.mock.calls[1]).toEqual(
+      api.saveLabReport.mock.calls[0]
+    );
+    expect(screen.getAllByLabelText('Result')[1]).toHaveValue('17');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Change' }).at(-1)!);
+    change('Search markers', 'Homocysteine');
+    fireEvent.click(button('Homocysteine Custom'));
+    fireEvent.click(button('Review report'));
+    fireEvent.click(button('Save'));
+    await waitFor(() => expect(api.saveLabReport).toHaveBeenCalledTimes(3));
+    const keys = api.saveLabReport.mock.calls.map(([{ body }]) =>
+      'client_request_id' in body ? body.client_request_id : undefined
+    );
+    expect(keys[0]).toBeTruthy();
+    expect(keys[2]).toBeTruthy();
+    expect(keys[2]).not.toBe(keys[0]);
+  });
+
+  it('keeps a 409 locked after an uncertain create', async () => {
+    await open();
+    api.saveLabReport
+      .mockRejectedValueOnce(new Error('Lost response'))
+      .mockRejectedValueOnce(new HttpApiError('Conflict', 409));
+    fireEvent.click(button('Review report'));
+    fireEvent.click(button('Save'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+    await screen.findByText(/previous save could not be verified/);
+    expect(button('Retry')).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Back' })).toBeNull();
+    expect(api.saveLabReport.mock.calls[1]).toEqual(
+      api.saveLabReport.mock.calls[0]
+    );
+  });
+
+  it('reopens the renamed row after a first-save collision and requires confirmation by ID', async () => {
+    await open();
+    fireEvent.click(button('Add another measurement'));
+    change('Search markers', 'Homocysteine');
+    fireEvent.click(button('Homocysteine Custom'));
+    fireEvent.change(screen.getAllByLabelText('Result')[1]!, {
+      target: { value: '1' },
+    });
+    fireEvent.click(button('Add another measurement'));
+    change('Search markers', 'Panel B');
+    fireEvent.click(button('Add "Panel B" as a new marker'));
+    fireEvent.change(screen.getAllByLabelText('Result')[2]!, {
+      target: { value: '17' },
+    });
+    fireEvent.click(button('Review report'));
+    api.listLabMarkers.mockResolvedValue([customMarker({ name: 'Panel B' })]);
+    api.saveLabReport.mockRejectedValueOnce(
+      new HttpApiError('Changed', 400, 'LAB_MARKER_CHANGED', { position: 2 })
+    );
+    fireEvent.click(button('Save'));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Measurement 3 now matches'
+    );
+    change('Search markers', 'Panel B');
+    fireEvent.click(await screen.findByRole('button', { name: 'Panel B' }));
+    fireEvent.click(button('Review report'));
+    expect(button('Save')).toBeDisabled();
+    fireEvent.click(screen.getByLabelText(/I know what/));
+    fireEvent.click(button('Save'));
+    await waitFor(() => expect(api.saveLabReport).toHaveBeenCalledTimes(2));
+    const id = customMarker().id;
+    expect(
+      api.saveLabReport.mock.calls[1]?.[0].body.results.slice(1)
+    ).toMatchObject([
+      { custom_marker_id: id, value_numeric: 1 },
+      { custom_marker_id: id, value_numeric: 17 },
+    ]);
+  });
 
   it.each([false, true])(
     'requires confirmation of the current duplicate rows before retrying an unchanged request (previously confirmed %s)',

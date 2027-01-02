@@ -69,6 +69,87 @@ describe.runIf(hasTestDatabase())('lab report history', () => {
   });
   const list = { offset: 0, limit: 10 };
 
+  it('clears later additions to imports while keeping manual reports and standalone results', async () => {
+    const user = await owner();
+    const imported = await importLabReport(user, body());
+    const manual = await createLabReport(user, body());
+    const standalone = await createLabResult(user, {
+      ...hdl,
+      entry_date: '2026-06-13',
+      source: 'manual',
+    });
+    const edited = await updateLabReport(user, imported.report.id, {
+      revision: 1,
+      results: [
+        { ...hdl, id: imported.results[0]!.id },
+        { ...ldl, id: imported.results[1]!.id },
+        { ...hdl, value_numeric: 75, explicit_marker: true },
+      ],
+    });
+    expect(edited?.results[2]).toMatchObject({
+      report_origin: 'imported',
+      value_numeric: 75,
+    });
+    expect(await labResults.deleteLabReports(user, null)).toMatchObject({
+      reports: 1,
+      results: 3,
+    });
+    expect(await getLabReport(user, imported.report.id)).toBeNull();
+    expect(
+      (await listLabResults(user, { limit: 10 })).map((row) => row.id).sort()
+    ).toEqual([standalone!.id, ...manual.results.map((row) => row.id)].sort());
+  });
+
+  it('rejects an explicit name that became a selected ID before create or edit, but permits reviewed repeats', async () => {
+    const user = await owner();
+    const marker = await labResults.createLabMarker(user, {
+      name: 'Panel A',
+      unit: '%',
+    });
+    const selected = {
+      custom_marker_id: marker.id,
+      explicit_marker: true,
+      value_numeric: 1,
+      unit: '%',
+    };
+    const named = {
+      custom_marker_name: 'PANEL B',
+      explicit_marker: true,
+      value_numeric: 2,
+      unit: '%',
+    };
+    const original = await createLabReport(user, {
+      ...body(),
+      results: [selected, hdl],
+    });
+    const draft = { ...body(), results: [named, selected] };
+    await labResults.updateLabMarker(user, marker.id, { name: 'Panel B' });
+    await expect(createLabReport(user, draft)).rejects.toMatchObject({
+      position: 0,
+    });
+    expect(await listLabReports(user, list)).toHaveLength(1);
+    const retained = { ...selected, id: original.results[0]!.id };
+    await expect(
+      updateLabReport(user, original.report.id, {
+        revision: 1,
+        results: [retained, named],
+      })
+    ).rejects.toMatchObject({ position: 1 });
+    expect(await getLabReport(user, original.report.id)).toMatchObject({
+      report: { revision: 1 },
+      results: [{ id: retained.id }, hdl],
+    });
+    const reviewed = await createLabReport(user, {
+      ...draft,
+      results: [selected, { ...selected, value_numeric: 2 }],
+    });
+    expect(reviewed.results.map((row) => row.custom_marker_id)).toEqual([
+      marker.id,
+      marker.id,
+    ]);
+    expect((await createLabReport(user, draft)).replayed).toBe(true);
+  });
+
   it('rolls back a report edit when a built-in takes a proposed name', async () => {
     const user = await owner();
     const saved = await createLabReport(user, body());
