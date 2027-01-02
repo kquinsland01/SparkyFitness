@@ -128,7 +128,7 @@ export function updateLabReport(
   return withLabWrite(userId, authenticatedUserId, async (client, actor) => {
     const previous = await lockReport(client, userId, id, data.revision);
     if (!previous) return null;
-    const existing = await reportResults(client, userId, id);
+    const existing = await reportResults(client, userId, id, 'edit');
     if (!existing.length) return null;
     const byId = new Map(existing.map((result) => [result.id, result]));
     const day = data.entry_date ?? previous.collected_on;

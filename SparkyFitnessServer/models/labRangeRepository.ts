@@ -12,25 +12,32 @@ export type RangeWrite = {
   current_ranges: LabRangeSnapshot | null;
 };
 
+type RangeResult = Pick<
+  LabResultResponse,
+  'id' | 'unit' | 'value_numeric' | 'marker_key'
+>;
+
+export function rangeApplies(result: RangeResult, ranges: LabRangeSnapshot) {
+  return (
+    result.value_numeric !== null &&
+    sameLabRangeUnit(result.unit, ranges.unit, result.marker_key)
+  );
+}
+
 export function rangeChange(
-  result: Pick<
-    LabResultResponse,
-    'id' | 'unit' | 'value_numeric' | 'marker_key'
-  >,
+  result: RangeResult,
   supplied: LabRangeSnapshot | null | undefined,
   previous?: LabResultResponse
 ): RangeWrite[] {
-  const compatible = (ranges: LabRangeSnapshot) =>
-    result.value_numeric !== null &&
-    sameLabRangeUnit(result.unit, ranges.unit, result.marker_key);
-  if (supplied && !compatible(supplied))
+  if (supplied && !rangeApplies(result, supplied))
     throw new ValidationError(
       'Ranges require a numeric result in the same unit'
     );
   const current =
     supplied === undefined
       ? previous?.ranges &&
-        compatible(previous.ranges) &&
+        rangeApplies(previous, previous.ranges) &&
+        rangeApplies(result, previous.ranges) &&
         sameLabRangeUnit(
           result.unit,
           previous.ranges.unit,

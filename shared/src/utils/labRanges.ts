@@ -88,6 +88,7 @@ const snapshot = z.strictObject({
   version: z.literal(1),
   unit: z
     .string()
+    .min(1)
     .max(40)
     .refine((value) => !value.includes('\0')),
   optimal: interval.nullable(),
@@ -180,6 +181,8 @@ export function labRangeAt(
     )
       return tier;
   }
+  // One interval alone does not establish whether the tiers are nested.
+  if (parts(ranges).length === 1) return null;
   if (labRangeLayout(ranges) === 'separate') {
     const all = parts(ranges);
     if (all.some((p) => upper(p) <= x) && all.some((p) => lower(p) >= x))

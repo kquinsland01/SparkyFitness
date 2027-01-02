@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, it, expect, vi } from 'vitest';
 import { ReportMarkerChangedError } from '../utils/errors.js';
 import * as labResults from '../models/labResultRepository.js';
 import {
+  createLabReportBodySchema,
   clinicalImportExecuteRequestSchema,
   clinicalImportPreviewResponseSchema,
   labPlottedResults,
@@ -1687,6 +1688,103 @@ describe.runIf(hasTestDatabase())('lab report history', () => {
     ]);
   });
 
+  it('checks marker-specific range units after resolving implicit names', async () => {
+    const user = await owner();
+    await labResults.setLabMarkerName(user, 'sodium', 'Plasma Na');
+    await labResults.setLabMarkerName(user, 'calcium', 'Plasma Ca');
+    const ranges = parseLabRanges('mmol/L', {
+      optimal: '1-2',
+      good: '',
+      fair: '',
+    });
+    const row = {
+      custom_marker_name: 'Plasma Na',
+      unit: 'mEq/L',
+      value_numeric: 1,
+      ranges,
+    };
+    const saved = await createLabReport(
+      user,
+      createLabReportBodySchema.parse({ ...body(), results: [row] })
+    );
+    expect(saved.results[0]).toMatchObject({ marker_key: 'sodium', ranges });
+    const edit = (name: string) =>
+      updateLabReport(
+        user,
+        saved.report.id,
+        updateLabReportBodySchema.parse({
+          revision: 1,
+          results: [{ ...row, custom_marker_name: name }],
+        })
+      );
+    for (const name of ['Plasma Ca', 'Unknown']) {
+      const invalid = createLabReportBodySchema.parse({
+        ...body(),
+        results: [hdl, { ...row, custom_marker_name: name }],
+      });
+      await expect(createLabReport(user, invalid)).rejects.toThrow('same unit');
+      expect(await listLabReports(user, list)).toHaveLength(1);
+      await expect(edit(name)).rejects.toThrow('same unit');
+      expect(await getLabReport(user, saved.report.id)).toMatchObject({
+        report: { revision: 1 },
+        results: [{ id: saved.results[0]!.id, ranges }],
+      });
+    }
+    expect(await labResults.listLabMarkers(user)).toEqual([]);
+    expect((await edit('Plasma Na'))?.results[0]).toMatchObject({
+      marker_key: 'sodium',
+      ranges,
+    });
+  });
+
+  it.each(['unit', 'text'])(
+    'hides stale ranges after a legacy %s edit and never revives them on correction',
+    async (change) => {
+      const user = await owner();
+      const ranges = parseLabRanges(hdl.unit, {
+        optimal: '40-80',
+        good: '',
+        fair: '',
+      });
+      const draft = { ...body(), results: [{ ...hdl, ranges }] };
+      const saved = await createLabReport(user, draft);
+      const id = saved.results[0]!.id;
+      // Older servers could change a result without updating its range row.
+      await db.query(
+        change === 'unit'
+          ? "UPDATE lab_results SET unit='mmol/L' WHERE id=$1"
+          : "UPDATE lab_results SET value_numeric=NULL, value_text='Pending' WHERE id=$1",
+        [id]
+      );
+      const expected = { id, ranges: null, original_ranges: ranges };
+      expect(
+        (await getLabReport(user, saved.report.id))?.results[0]
+      ).toMatchObject(expected);
+      expect((await listLabResults(user, list))[0]).toMatchObject(expected);
+      expect((await listLatestLabResults(user))[0]).toMatchObject(expected);
+      expect((await createLabReport(user, draft)).results[0]).toMatchObject(
+        expected
+      );
+      if (change === 'unit') {
+        expect(
+          await updateLabResult(user, id, { unit: hdl.unit })
+        ).toMatchObject(expected);
+      } else {
+        expect(
+          (
+            await updateLabReport(user, saved.report.id, {
+              revision: 1,
+              results: [{ ...hdl, id }],
+            })
+          )?.results[0]
+        ).toMatchObject(expected);
+      }
+      expect(
+        (await getLabReport(user, saved.report.id))?.results[0]
+      ).toMatchObject(expected);
+    }
+  );
+
   it('stores report-only snapshots, preserves the original through correction, restore, unit change and deletion', async () => {
     const user = await owner();
     const ranges = parseLabRanges('mg/dL', {
@@ -1816,6 +1914,33 @@ describe.runIf(hasTestDatabase())('lab report history', () => {
       unit: 'mEq/L',
     });
     expect(moved).toMatchObject({ ranges: null, original_ranges: ranges });
+  });
+
+  it('does not revive stale ranges when a merge destination accepts the new unit', async () => {
+    const user = await owner();
+    const ranges = parseLabRanges('mmol/L', {
+      optimal: '1-2',
+      good: '',
+      fair: '',
+    });
+    const saved = await createLabReport(user, {
+      ...body(),
+      results: [
+        { marker_key: 'calcium', unit: 'mmol/L', value_numeric: 1, ranges },
+      ],
+    });
+    const id = saved.results[0]!.id;
+    await db.query("UPDATE lab_results SET unit='mEq/L' WHERE id=$1", [id]);
+    await mergeLabMarkers(user, {
+      sources: [{ marker_key: 'calcium' }],
+      target: { marker_key: 'sodium' },
+      dry_run: false,
+    });
+    expect(await labResults.getLabResultById(user, id)).toMatchObject({
+      marker_key: 'sodium',
+      ranges: null,
+      original_ranges: ranges,
+    });
   });
 
   it('clears only incompatible current tiers on merge, never on preview', async () => {

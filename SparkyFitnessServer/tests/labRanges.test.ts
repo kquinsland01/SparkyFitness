@@ -117,6 +117,27 @@ test('separate with gaps', () =>
   ));
 test('missing optimal', () =>
   results(['-', '0 - 30', '0 - 50'], [0, 30, 31, 172.2], [1, 1, 2, 3]));
+test('a lone Fair interval cannot establish the layout outside its bounds', () => {
+  results(['', '', '40-59'], [50, 80], [2, -1]);
+  results(['', '60-79', '40-59'], [50, 80], [2, -1]);
+  results(['80-100', '60-79', '40-59'], [50, 80], [2, 0]);
+});
+
+test('a supplied range needs a unit even when an edit omits the result unit', () => {
+  const labels = { optimal: '1-2', good: '', fair: '' };
+  assert.throws(() => parseLabRanges(' ', labels));
+  assert.equal(parseLabRanges('', { optimal: '-', good: '', fair: '' }), null);
+  const ranges = { ...parseLabRanges('x', labels), unit: '' };
+  assert.equal(labRangeSnapshotSchema.safeParse(ranges).success, false);
+  assert.equal(
+    updateLabReportBodySchema.safeParse({
+      revision: 1,
+      results: [{ marker_key: 'hdl', value_numeric: 1, ranges }],
+    }).success,
+    false
+  );
+});
+
 test('missing middle', () => results(['0-5', '', '0-10'], [4, 6], [0, 2]));
 test('no fallback', () => results(['', '', ''], [0, 100], [-1, -1]));
 test('one-sided nested', () =>

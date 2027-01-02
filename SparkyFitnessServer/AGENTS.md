@@ -1,6 +1,6 @@
 # AGENTS.md
 
-_Last updated: 2026-12-30_
+_Last updated: 2027-01-02_
 
 SparkyFitness Server is the backend API package for the SparkyFitness monorepo. Use this file as the primary guide for work inside `SparkyFitnessServer/`.
 
@@ -23,6 +23,7 @@ If a task also touches `shared/`, the frontend, or the mobile app, read the rele
 
 ## Current Snapshot
 
+- Lab reports store optional Optimal, Good and Fair ranges per result. Corrections keep the original snapshot, and the reference interval remains independent.
 - A water container links to a food (#2115) or a saved meal (#2898), never both; `upsertWaterIntake` logs either, and `services/savedMealLogger.ts` is the one-press meal log shared with action tags.
 - Owner-only Mealie ingredient import previews, reviewed food mappings, ordinary meal snapshots and explicit source nutrition sync use `/api/v2/recipe-imports`.
 - The owner-only map of every GPS activity keeps each track thinned to at most 200 points in `exercise_entry_map_lines` and serves it in pages from `GET /api/v2/activity-map` (`routes/v2/activityMapRoutes.ts`, `services/activityMapService.ts`, `models/activityMapRepository.ts`).
@@ -389,6 +390,8 @@ When searching, ignore noisy/generated directories unless you explicitly need th
 - Use `pnpm run test:coverage` after broad service, route, repository, middleware, or auth refactors
 
 ## Quick Routing
+
+- Lab report ranges use `models/labRangeRepository.ts` and `shared/src/utils/labRanges.ts`. Check `tests/labRanges.test.ts` and `tests/labReportHistory.integration.test.ts` for unit changes, corrections and marker merges.
 
 - For meal-copy retry or rollback changes, run `tests/foodEntryCopy.integration.test.ts` against migrated PostgreSQL and `tests/mealCopyRoutes.test.ts`.
 

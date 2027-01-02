@@ -1,5 +1,6 @@
 import type { PoolClient } from 'pg';
 import {
+  rangeApplies,
   rangeChange,
   writeLabRanges,
   type RangeWrite,
@@ -72,6 +73,15 @@ function mapRowToMarker(row: Record<string, unknown>): LabMarkerResponse {
 }
 
 function mapRowToResult(row: Record<string, unknown>): LabResultResponse {
+  const result = mapStoredResult(row);
+  // A server predating range snapshots may have changed the unit or value.
+  // Hide stale tiers on read. Writers need the stored version to clear them.
+  if (result.ranges && !rangeApplies(result, result.ranges))
+    result.ranges = null;
+  return result;
+}
+
+function mapStoredResult(row: Record<string, unknown>): LabResultResponse {
   const entryDate = String(row.entry_date);
   return {
     id: String(row.id),
@@ -602,7 +612,9 @@ export async function insertResult(
   client: TransactionClient,
   userId: string,
   actor: string,
-  data: CreateLabResultBody & { explicit_marker?: boolean },
+  data: Omit<CreateLabResultBody, 'ranges' | 'original_ranges'> & {
+    explicit_marker?: boolean;
+  },
   group?: {
     id: string;
     position: number;
@@ -793,7 +805,7 @@ export async function updateLabResult(
       [resultId, userId]
     );
     if (!existing.rows[0]) return null;
-    const row = mapRowToResult(existing.rows[0]);
+    const row = mapStoredResult(existing.rows[0]);
     const sharedCollection = row.report_origin === 'manual';
     if (
       sharedCollection &&
@@ -851,7 +863,7 @@ export async function updateLabResult(
       await dropKeyAlias(client, userId, data.marker_key);
     }
     if (!result.rows[0]) return null;
-    const updated = mapRowToResult({
+    const updated = mapStoredResult({
       ...result.rows[0],
       collected_time: row.collected_time,
       report_created_at: row.report_created_at,
@@ -901,14 +913,15 @@ export function mapRowToReport(
 export async function reportResults(
   client: TransactionClient,
   userId: string,
-  reportId: string
+  reportId: string,
+  mode: 'read' | 'edit' = 'read'
 ) {
   const rows = await client.query(
     `SELECT ${resultColumns} ${resultFrom} WHERE r.user_id=$1 AND r.report_id=$2
          ORDER BY r.report_position NULLS LAST,r.created_at,r.id`,
     [userId, reportId]
   );
-  return rows.rows.map(mapRowToResult);
+  return rows.rows.map(mode === 'edit' ? mapStoredResult : mapRowToResult);
 }
 
 export function orderedRows<
@@ -1568,9 +1581,19 @@ export async function mergeLabMarkers(
       target.custom_marker_id ?? null,
     ];
 
-    const moving = await client.query(
-      `SELECT entry_date::text AS entry_date, unit FROM lab_results
-       WHERE ${sourcePredicate}`,
+    const moving = await client.query<{
+      id: string;
+      entry_date: string;
+      unit: string;
+      marker_key: string | null;
+      numeric: boolean;
+      range_unit: string | null;
+    }>(
+      `SELECT id, entry_date::text AS entry_date, unit, marker_key,
+         value_numeric IS NOT NULL AS numeric,
+         (SELECT bands.current_ranges->>'unit' FROM lab_result_ranges bands
+          WHERE bands.user_id=$1 AND bands.result_id=lab_results.id) AS range_unit
+       FROM lab_results WHERE ${sourcePredicate}`,
       [userId, sourceKeys, sourceIds]
     );
     const staying = await client.query(
@@ -1590,7 +1613,7 @@ export async function mergeLabMarkers(
         ?.unit ?? targetDefaultUnit;
 
     const conflicts = new Map<string, number>();
-    for (const row of moving.rows as { unit: string }[]) {
+    for (const row of moving.rows) {
       if (row.unit.trim() === '' || targetUnit.trim() === '') continue;
       if (sameLabUnit(row.unit, targetUnit, target.marker_key)) continue;
       conflicts.set(row.unit, (conflicts.get(row.unit) ?? 0) + 1);
@@ -1598,7 +1621,7 @@ export async function mergeLabMarkers(
 
     const perDay = new Map<string, number>();
     const movedDays = new Set<string>();
-    for (const row of moving.rows as { entry_date: string }[]) {
+    for (const row of moving.rows) {
       perDay.set(row.entry_date, (perDay.get(row.entry_date) ?? 0) + 1);
       movedDays.add(row.entry_date);
     }
@@ -1624,19 +1647,11 @@ export async function mergeLabMarkers(
       return summary;
     }
 
-    const moved = await client.query<{
-      id: string;
-      report_id: string | null;
-      unit: string;
-      range_unit: string | null;
-    }>(
+    const moved = await client.query<{ report_id: string | null }>(
       `UPDATE lab_results
        SET marker_key = $4, custom_marker_id = $5::uuid,
            updated_by_user_id = $6, updated_at = NOW()
-       WHERE ${sourcePredicate}
-       RETURNING id, report_id, unit,
-         (SELECT bands.current_ranges->>'unit' FROM lab_result_ranges bands
-          WHERE bands.user_id=$1 AND bands.result_id=lab_results.id) AS range_unit`,
+       WHERE ${sourcePredicate} RETURNING report_id`,
       [
         userId,
         sourceKeys,
@@ -1652,11 +1667,13 @@ export async function mergeLabMarkers(
     await writeLabRanges(
       client,
       userId,
-      moved.rows
+      moving.rows
         .filter(
           (row) =>
             row.range_unit !== null &&
-            !sameLabRangeUnit(row.unit, row.range_unit, target.marker_key)
+            (!row.numeric ||
+              !sameLabRangeUnit(row.unit, row.range_unit, row.marker_key) ||
+              !sameLabRangeUnit(row.unit, row.range_unit, target.marker_key))
         )
         .map((row) => ({
           result_id: row.id,

@@ -120,7 +120,15 @@ const markerIssue = {
   path: ['marker_key'],
 };
 
+// Only grouped reports write ranges. Reject these keys on older endpoints
+// instead of silently discarding a correction or an original snapshot.
+const noRangeWrites = {
+  ranges: z.never().optional(),
+  original_ranges: z.never().optional(),
+};
+
 export const createLabResultBodySchema = resultFields
+  .extend(noRangeWrites)
   .refine(hasOneMarker, markerIssue)
   .refine((body) => body.value_numeric != null || body.value_text != null, {
     message: 'Provide value_numeric or value_text',
@@ -143,7 +151,12 @@ const groupedLabResultFields = resultFields
       !row.ranges ||
       (row.value_numeric != null &&
         (row.unit === undefined ||
-          sameLabRangeUnit(row.unit, row.ranges.unit, row.marker_key))),
+          sameLabRangeUnit(row.unit, row.ranges.unit, row.marker_key) ||
+          // A printed name may resolve to a renamed built-in. The transaction
+          // checks the resolved marker before any ranges can be committed.
+          (!!row.custom_marker_name &&
+            !row.explicit_marker &&
+            !!row.unit.trim()))),
     { path: ['ranges'], message: 'Ranges require a matching numeric result' }
   )
   .refine(hasOneMarker, markerIssue)
@@ -162,8 +175,7 @@ const editedLabResultSchema = groupedLabResultFields
     id: z.string().uuid().optional(),
   })
   .refine(
-    (row) =>
-      row.id !== undefined || row.unit !== undefined || !row.ranges?.unit,
+    (row) => row.id !== undefined || row.unit !== undefined || !row.ranges,
     { path: ['unit'], message: 'Unit required for these ranges' }
   )
   .refine(
@@ -195,6 +207,7 @@ const reportRevision = z.number().int().positive();
  */
 export const updateLabResultBodySchema = z
   .object({
+    ...noRangeWrites,
     /** When editing a linked result, reject a stale report snapshot. */
     report_revision: reportRevision.optional(),
     marker_key: z
@@ -274,6 +287,7 @@ export type LabResultListQuery = z.infer<typeof labResultListQuerySchema>;
 
 const importResultSchema = z
   .object({
+    ...noRangeWrites,
     /** A built-in marker, or... */
     marker_key: z
       .string()
