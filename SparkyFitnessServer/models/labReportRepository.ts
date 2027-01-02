@@ -159,7 +159,7 @@ export function updateLabReport(
     )
       ? await loadAliasLookups(client, userId)
       : [];
-    for (const { row, position, selectedMarkerIds } of orderedRows(
+    for (const { row, position, checkMarkerChoice } of orderedRows(
       data.results
     )) {
       if (row.id) {
@@ -226,7 +226,7 @@ export function updateLabReport(
             time,
             createdAt: previous.created_at,
             revision: previous.revision + 1,
-            selectedMarkerIds,
+            checkMarkerChoice,
             origin: previous.origin,
           },
           aliases

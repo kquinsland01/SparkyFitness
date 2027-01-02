@@ -711,6 +711,11 @@ describe('POST /api/v2/lab-results/reports', () => {
         results: [{ custom_marker_id: uuidv4(), value_numeric: 1 }],
       })
       .expect(400);
+    expect(res.body).toMatchObject({
+      error: 'Invalid request body',
+      code: 'LAB_MARKER_UNAVAILABLE',
+      position: 0,
+    });
     expect(res.body.details.results[0].custom_marker_id._errors).toHaveLength(
       1
     );

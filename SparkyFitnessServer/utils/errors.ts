@@ -7,7 +7,7 @@ export class ValidationError extends Error {
 
 export class ReportMarkerChangedError extends ValidationError {
   constructor(readonly position: number) {
-    super('A proposed marker now matches another measurement in this report.');
+    super('The resolved markers do not match the reviewed report grouping.');
   }
 }
 

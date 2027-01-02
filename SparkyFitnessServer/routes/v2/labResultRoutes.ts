@@ -68,10 +68,16 @@ const actingUsers = (req: Request) => ({
   authenticatedUserId: req.authenticatedUserId || req.userId,
 });
 
-const invalidBody = (res: Response, error: z.ZodError) =>
-  res
-    .status(400)
-    .json({ error: 'Invalid request body', details: error.format() });
+const invalidBody = (
+  res: Response,
+  error: z.ZodError,
+  markerError?: { code: 'LAB_MARKER_UNAVAILABLE'; position: number }
+) =>
+  res.status(400).json({
+    error: 'Invalid request body',
+    details: error.format(),
+    ...markerError,
+  });
 
 /**
  * @swagger
@@ -865,8 +871,8 @@ router.delete('/entries/:id', async (req, res, next) => {
  *   delete:
  *     summary: Delete every imported report and its results
  *     description: >
- *       Results entered by hand are kept. A custom marker left with no results by
- *       the delete is deleted too.
+ *       Deletes all results in imported reports, including later additions, and
+ *       custom markers left empty. Manual reports and standalone results are kept.
  *     tags: [Wellness & Metrics]
  *     security:
  *       - cookieAuth: []
@@ -1250,7 +1256,8 @@ router.use(
             path: ['results', error.position, 'custom_marker_id'],
             message: 'Unknown custom marker',
           },
-        ])
+        ]),
+        { code: 'LAB_MARKER_UNAVAILABLE', position: error.position }
       );
     }
     next(error);

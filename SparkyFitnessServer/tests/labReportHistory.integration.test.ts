@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, it, expect, vi } from 'vitest';
+import { ReportMarkerChangedError } from '../utils/errors.js';
 import * as labResults from '../models/labResultRepository.js';
 import {
   clinicalImportExecuteRequestSchema,
@@ -30,6 +31,29 @@ import {
   deleteLabReport,
   updateLabReport,
 } from '../models/labReportRepository.js';
+
+// Exercise both directions independently of the test database's collation.
+it.each([
+  ['İndex A', 'index a', 'one', 'one'],
+  ['Index A', 'index a', 'one', 'two'],
+])('rejects a change in grouping for %s and %s', (a, b, firstId, secondId) => {
+  const rows = labResults.orderedRows([
+    { custom_marker_name: a },
+    { custom_marker_name: b },
+  ]);
+  rows[0]!.checkMarkerChoice(
+    firstId,
+    rows[0]!.row.custom_marker_name,
+    rows[0]!.position
+  );
+  expect(() =>
+    rows[1]!.checkMarkerChoice(
+      secondId,
+      rows[1]!.row.custom_marker_name,
+      rows[1]!.position
+    )
+  ).toThrow(ReportMarkerChangedError);
+});
 
 describe.runIf(hasTestDatabase())('lab report history', () => {
   const db = ownerClient();
@@ -98,6 +122,57 @@ describe.runIf(hasTestDatabase())('lab report history', () => {
     expect(
       (await listLabResults(user, { limit: 10 })).map((row) => row.id).sort()
     ).toEqual([standalone!.id, ...manual.results.map((row) => row.id)].sort());
+  });
+
+  it('checks proposed names against the actual marker IDs on both create and edit', async () => {
+    const user = await owner();
+    const proposed = (name: string) => ({
+      custom_marker_name: name,
+      explicit_marker: true,
+      value_numeric: 1,
+      unit: '%',
+    });
+    const pair = [proposed('İndex A'), proposed('index a')];
+    // JS lowercases the dotted I to i + combining dot. PostgreSQL may
+    // instead fold it to plain i, depending on the database locale.
+    const { rows } = await db.query(
+      'SELECT lower($1::text) = lower($2::text) AS same',
+      pair.map((row) => row.custom_marker_name)
+    );
+    const draft = { ...body(), results: pair };
+    if (rows[0].same) {
+      await expect(createLabReport(user, draft)).rejects.toMatchObject({
+        position: 0,
+      });
+      expect(await listLabReports(user, list)).toEqual([]);
+      expect(await labResults.listLabMarkers(user)).toEqual([]);
+      const original = await createLabReport(user, body());
+      await expect(
+        updateLabReport(user, original.report.id, {
+          revision: 1,
+          lab_name: 'Changed',
+          results: [...pair].reverse(),
+        })
+      ).rejects.toMatchObject({ position: 1 });
+      expect(await getLabReport(user, original.report.id)).toMatchObject({
+        report: { revision: 1, lab_name: 'Lab' },
+        results: [hdl, ldl],
+      });
+      expect(await labResults.listLabMarkers(user)).toEqual([]);
+    } else {
+      const distinct = await createLabReport(user, draft);
+      expect(distinct.results[0]!.custom_marker_id).not.toBe(
+        distinct.results[1]!.custom_marker_id
+      );
+    }
+    const reviewed = await createLabReport(user, {
+      ...body(),
+      results: [proposed('Panel A'), proposed('PANEL A')],
+    });
+    expect(reviewed.results[0]!.custom_marker_id).toBeTruthy();
+    expect(reviewed.results[0]!.custom_marker_id).toBe(
+      reviewed.results[1]!.custom_marker_id
+    );
   });
 
   it('rejects an explicit name that became a selected ID before create or edit, but permits reviewed repeats', async () => {

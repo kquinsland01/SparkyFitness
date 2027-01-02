@@ -1282,19 +1282,97 @@ describe('grouped lab reports', () => {
     }
   );
 
+  const openForSave = async (editing: boolean) => {
+    if (editing) {
+      renderPage();
+      fireEvent.mouseDown(
+        await screen.findByRole('tab', { name: 'By report' })
+      );
+      fireEvent.click(screen.getByRole('button', { name: /Test Lab/ }));
+      fireEvent.click(
+        await screen.findByRole('button', { name: 'Edit report' })
+      );
+    } else await open();
+  };
+
+  it.each([false, true])(
+    'recovers a missing marker after a lost response without losing other edits (editing %s)',
+    async (editing) => {
+      await openForSave(editing);
+      change('Notes', 'retain these notes');
+      fireEvent.click(button('Add another measurement'));
+      change('Search markers', 'Homocysteine');
+      fireEvent.click(button('Homocysteine Custom'));
+      fireEvent.change(screen.getAllByLabelText('Result')[1]!, {
+        target: { value: '17' },
+      });
+      fireEvent.click(button('Review report'));
+      api.listLabMarkers.mockResolvedValue([]);
+      api.saveLabReport
+        .mockRejectedValueOnce(new Error('Lost response'))
+        .mockRejectedValueOnce(
+          new HttpApiError(
+            'Invalid request body',
+            400,
+            'LAB_MARKER_UNAVAILABLE',
+            { position: 1 }
+          )
+        );
+      fireEvent.click(button('Save'));
+      fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+      await screen.findByText(
+        /Measurement 2 uses a marker that is no longer available/
+      );
+      expect(api.saveLabReport.mock.calls[1]).toEqual(
+        api.saveLabReport.mock.calls[0]
+      );
+      expect(screen.getAllByLabelText('Notes')[0]).toHaveValue(
+        'retain these notes'
+      );
+      change('Search markers', 'Panel C');
+      fireEvent.click(button('Add "Panel C" as a new marker'));
+      fireEvent.click(button('Review report'));
+      fireEvent.click(button('Save'));
+      await waitFor(() => expect(api.saveLabReport).toHaveBeenCalledTimes(3));
+      const corrected = api.saveLabReport.mock.calls[2]![0];
+      expect(corrected.body.results).toMatchObject([
+        { notes: 'retain these notes' },
+        { custom_marker_name: 'Panel C', value_numeric: 17 },
+      ]);
+      if (editing)
+        expect(corrected).toMatchObject({ id, body: { revision: 3 } });
+      else {
+        const first = api.saveLabReport.mock.calls[0]![0].body;
+        expect(corrected.body).toHaveProperty('client_request_id');
+        if ('client_request_id' in first)
+          expect(corrected.body).not.toHaveProperty(
+            'client_request_id',
+            first.client_request_id
+          );
+      }
+    }
+  );
+
+  it('keeps the request locked when a retry returns a generic validation error', async () => {
+    await open();
+    api.saveLabReport
+      .mockRejectedValueOnce(new Error('Lost response'))
+      .mockRejectedValueOnce(new HttpApiError('Invalid request body', 400));
+    fireEvent.click(button('Review report'));
+    fireEvent.click(button('Save'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(api.saveLabReport).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(button('Retry')).toBeEnabled());
+    expect(screen.queryByRole('button', { name: 'Back' })).toBeNull();
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Save could not be confirmed'
+    );
+  });
+
   it.each([false, true])(
     'allows remapping a reserved name without losing other rows (editing %s)',
     async (editing) => {
-      if (editing) {
-        renderPage();
-        fireEvent.mouseDown(
-          await screen.findByRole('tab', { name: 'By report' })
-        );
-        fireEvent.click(screen.getByRole('button', { name: /Test Lab/ }));
-        fireEvent.click(
-          await screen.findByRole('button', { name: 'Edit report' })
-        );
-      } else await open();
+      await openForSave(editing);
       change('Notes', 'keep me');
       fireEvent.click(button('Add another measurement'));
       change('Search markers', 'Panel A');
@@ -1432,7 +1510,7 @@ describe('grouped lab reports', () => {
     );
     fireEvent.click(button('Save'));
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Measurement 3 now matches'
+      'Check the marker for measurement 3'
     );
     change('Search markers', 'Panel B');
     fireEvent.click(await screen.findByRole('button', { name: 'Panel B' }));

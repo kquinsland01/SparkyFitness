@@ -45,7 +45,7 @@ When importing a report, the AI reads "Fasting: Yes/No" from the report and fill
 - Each row is matched to a built-in marker, one of yours, or a new one, and says which: **Built-in**, **Your marker** or **New marker**.
 - Check or correct each value, and untick the rows you do not want.
 - Tap a row's name to pick another marker or correct its unit and range, then press **Done**. On the web, click the name, use **Change** to pick the marker and press **Apply**, or **Cancel** to leave the row as it was. **Save** stays off while a row's form is open. A row read as "Fasting Glucose (飯前血糖)" can go to the built-in Fasting Glucose this way. The unit and range printed on the report stay; the marker's own range fills in only when the report printed none, and not once you clear the unit. A unit can be up to 40 characters.
-- When reviewing a scanned report, keep one row per marker. Uncheck a repeated row or correct its marker before saving.
+- In a scanned report, Sparky automatically excludes later rows matched to the same marker. Unchecking the first row leaves the others excluded. If a row was matched incorrectly, choose the right marker to include it.
 - A name longer than 120 characters cannot become a new marker: pick a marker for it, or add it under a shorter name.
 - A unit that differs from earlier results shows a warning. If a scanned report omits the unit, it stays blank unless Sparky confirms the built-in **BUN/Creatinine Ratio** or you select it. That marker uses **ratio**. You can correct or clear the unit before saving.
 

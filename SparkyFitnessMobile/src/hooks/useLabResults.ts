@@ -335,7 +335,10 @@ export function useDeleteLabResult() {
   });
 }
 
-/** Deletes every imported report with its results; results typed by hand stay. */
+/**
+ * Clears imported reports including later additions. Manual reports and
+ * standalone results are kept.
+ */
 export function useDeleteLabImports() {
   const queryClient = useQueryClient();
 

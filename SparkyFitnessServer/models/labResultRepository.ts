@@ -535,7 +535,7 @@ export async function insertResult(
     createdAt: string;
     revision: number;
     origin: LabReportDetail['report']['origin'];
-    selectedMarkerIds?: ReadonlySet<string>;
+    checkMarkerChoice?: (id: string, name: string, position: number) => void;
     clinicalSourceKey?: string;
     timestampSourceKey?: string;
   },
@@ -581,13 +581,14 @@ export async function insertResult(
       },
       actor
     );
-    // The editor sends IDs for known markers, including acknowledged repeats.
-    // A proposed name may have been claimed by a selected marker since review.
-    // Resolve under the write lock and roll back the whole draft on a collision.
-    if (data.explicit_marker && group?.selectedMarkerIds?.has(customMarkerId))
-      throw new ReportMarkerChangedError(group.position);
-    if (data.explicit_marker)
+    if (data.explicit_marker) {
+      group?.checkMarkerChoice?.(
+        customMarkerId,
+        data.custom_marker_name,
+        group.position
+      );
       await dropNameAlias(client, userId, data.custom_marker_name);
+    }
   }
   const result = await client.query(
     `INSERT INTO lab_results (
@@ -829,18 +830,34 @@ export function orderedRows<
     custom_marker_name?: string | null;
   },
 >(rows: T[]) {
-  const selectedMarkerIds = new Set(
-    rows.flatMap((row) =>
-      row.custom_marker_id ? [row.custom_marker_id.toLowerCase()] : []
+  // The editor reviews repeats by ID or by lowercased proposed name.
+  // PostgreSQL lower(name) can fold Unicode differently from JavaScript.
+  // Compare the IDs resolved under lock in both directions so the grouping
+  // cannot change during save. Null reserves an explicitly selected ID.
+  const namesById = new Map<string, string | null>();
+  const idsByName = new Map<string, string>();
+  for (const row of rows) {
+    if (row.custom_marker_id)
+      namesById.set(row.custom_marker_id.toLowerCase(), null);
+  }
+  const checkMarkerChoice = (id: string, name: string, position: number) => {
+    const key = name.trim().toLowerCase();
+    if (
+      (namesById.has(id) && namesById.get(id) !== key) ||
+      (idsByName.has(key) && idsByName.get(key) !== id)
     )
-  );
+      throw new ReportMarkerChangedError(position);
+    namesById.set(id, key);
+    idsByName.set(key, id);
+  };
+
   // Consistent marker lock order across overlapping batches, while keeping
   // the original position of every row in storage and the response.
   return rows
     .map((row, position) => ({
       row,
       position,
-      selectedMarkerIds,
+      checkMarkerChoice,
       key: row.custom_marker_id ?? row.custom_marker_name?.toLowerCase() ?? '',
     }))
     .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
@@ -1037,7 +1054,7 @@ async function writeReport(
   const report = mapRowToReport(inserted.rows[0]);
   const results: LabResultResponse[] = [];
   const aliases = await loadAliasLookups(client, userId);
-  for (const { row, position, selectedMarkerIds } of orderedRows(
+  for (const { row, position, checkMarkerChoice } of orderedRows(
     data.results
   )) {
     const saved = await insertResult(
@@ -1056,7 +1073,7 @@ async function writeReport(
         time: data.collected_time ?? null,
         createdAt: report.created_at,
         revision: report.revision,
-        selectedMarkerIds: origin === 'manual' ? selectedMarkerIds : undefined,
+        checkMarkerChoice: origin === 'manual' ? checkMarkerChoice : undefined,
         origin: report.origin,
         clinicalSourceKey: row.clinicalSourceKey,
         timestampSourceKey: row.timestampSourceKey,

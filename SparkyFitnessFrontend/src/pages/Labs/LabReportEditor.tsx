@@ -214,7 +214,7 @@ export default function LabReportEditor({
         );
         return;
       }
-      // Both marker checks run after replay and revision checks. A typed
+      // Marker checks run after replay and revision checks. A typed
       // rejection means the write rolled back, even on a retry.
       const data = failure?.data;
       const position =
@@ -222,28 +222,43 @@ export default function LabReportEditor({
           ? data.position
           : undefined;
       const changed = failure?.code === 'LAB_MARKER_CHANGED';
+      const unavailable = failure?.code === 'LAB_MARKER_UNAVAILABLE';
       if (
         status === 400 &&
-        (changed || failure?.code === 'LAB_MARKER_NAME_TAKEN') &&
+        (changed || unavailable || failure?.code === 'LAB_MARKER_NAME_TAKEN') &&
         typeof position === 'number' &&
-        rows[position]
+        rows[position] &&
+        !rows[position].saved
       ) {
         setUncertain(false);
         setSubmitted(null);
-        if (changed) patch(position, { changingMarker: true });
-        setError(
-          changed
-            ? t(
-                'labs.report.markerChanged',
-                'Measurement {{number}} now matches another marker in this report. Select the marker again.',
-                { number: position + 1 }
-              )
-            : t(
-                'labs.report.nameTaken',
-                'Measurement {{number}} uses a name reserved for a built-in marker. Choose that marker or change the name.',
-                { number: position + 1 }
-              )
-        );
+        if (changed || unavailable) patch(position, { changingMarker: true });
+        const params = { number: position + 1 };
+        if (unavailable) {
+          setError(
+            t(
+              'labs.report.markerUnavailable',
+              'Measurement {{number}} uses a marker that is no longer available. Select a replacement.',
+              params
+            )
+          );
+        } else if (changed) {
+          setError(
+            t(
+              'labs.report.markerChanged',
+              'Check the marker for measurement {{number}}. For a repeat, select the same marker or use the exact same name.',
+              params
+            )
+          );
+        } else {
+          setError(
+            t(
+              'labs.report.nameTaken',
+              'Measurement {{number}} uses a name reserved for a built-in marker. Choose that marker or change the name.',
+              params
+            )
+          );
+        }
         return;
       }
       if (status === 409 || status === 404 || status === 403) {
