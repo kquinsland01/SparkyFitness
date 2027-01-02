@@ -614,7 +614,7 @@ export async function insertResult(
   client: TransactionClient,
   userId: string,
   actor: string,
-  data: Omit<CreateLabResultBody, 'ranges' | 'original_ranges'> & {
+  data: Omit<CreateLabResultBody, 'ranges' | 'original_ranges' | 'mapping'> & {
     explicit_marker?: boolean;
   },
   group?: {
@@ -1184,7 +1184,8 @@ async function writeReport(
         time: data.collected_time ?? null,
         createdAt: report.created_at,
         revision: report.revision,
-        checkMarkerChoice: origin === 'imported' ? undefined : checkMarkerChoice,
+        checkMarkerChoice:
+          origin === 'imported' ? undefined : checkMarkerChoice,
         origin: report.origin,
         clinicalSourceKey: row.clinicalSourceKey,
         timestampSourceKey: row.timestampSourceKey,

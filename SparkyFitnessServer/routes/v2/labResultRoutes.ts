@@ -970,7 +970,7 @@ router.post('/reports', async (req, res) => {
  *       403:
  *         description: Missing check-in permission
  *       409:
- *         description: Key used for another report origin
+ *         description: Request ID retired or used for another report origin
  */
 router.post('/reports/csv', async (req, res) => {
   const { targetUserId, authenticatedUserId } = actingUsers(req);

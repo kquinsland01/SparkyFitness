@@ -174,6 +174,38 @@ describe.runIf(hasTestDatabase())('lab report history', () => {
     ]);
   });
 
+  it('uses the same CSV key when lowercasing creates a composable sequence', async () => {
+    const user = await owner();
+    // Uppercase J with caron has no precomposed form, but lowercase does.
+    const mapping = { source_name: 'J\u030C', action: 'remember' as const };
+    const composed = '\u01F0';
+    const draft = { ...body(), results: [{ ...hdl, mapping }] };
+    await expect(
+      createLabCsvReport(user, {
+        ...draft,
+        results: [
+          ...draft.results,
+          { ...ldl, mapping: { ...mapping, source_name: composed } },
+        ],
+      })
+    ).rejects.toThrow('one mapping');
+    expect(await listLabReports(user, list)).toEqual([]);
+    expect(
+      await lookupLabAliases(user, [mapping.source_name, composed])
+    ).toEqual([]);
+    await createLabCsvReport(user, draft);
+    expect(await lookupLabAliases(user, [composed])).toMatchObject([
+      { normalized_name: composed, marker_key: 'hdl' },
+    ]);
+    await createLabCsvReport(user, {
+      ...body(),
+      results: [
+        { ...hdl, mapping: { source_name: composed, action: 'forget' } },
+      ],
+    });
+    expect(await lookupLabAliases(user, [mapping.source_name])).toEqual([]);
+  });
+
   it('audits the delegate and removes only mappings whose targets disappear', async () => {
     const user = await owner();
     await db.query(
@@ -393,6 +425,16 @@ describe.runIf(hasTestDatabase())('lab report history', () => {
     await expect(createLabReport(user, draft)).rejects.toMatchObject({
       position: 0,
     });
+    await expect(
+      createLabCsvReport(user, {
+        ...draft,
+        results: [
+          { ...named, mapping: { source_name: 'Panel', action: 'remember' } },
+          selected,
+        ],
+      })
+    ).rejects.toMatchObject({ position: 0 });
+    expect(await lookupLabAliases(user, ['Panel'])).toEqual([]);
     expect(await listLabReports(user, list)).toHaveLength(1);
     const retained = { ...selected, id: original.results[0]!.id };
     await expect(

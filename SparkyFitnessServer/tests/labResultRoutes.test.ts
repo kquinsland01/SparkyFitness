@@ -371,7 +371,7 @@ describe('Lab result routes (v2)', () => {
     });
   });
 
-  it.each(['ranges', 'original_ranges'])(
+  it.each(['ranges', 'original_ranges', 'mapping'])(
     'rejects unsupported %s writes before changing results',
     async (field) => {
       const result = {
