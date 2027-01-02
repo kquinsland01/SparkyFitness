@@ -100,7 +100,10 @@ export type CheckInFields = Partial<
 
 export interface CheckInPayload {
   entryDate: string;
+  /** Latest values for the offline day overlay. */
   fields: CheckInFields;
+  /** Ordered patches still to send when combining values would change the water mass. */
+  readings?: Pick<CheckInFields, 'weight' | 'bodyWaterPercentage'>[];
 }
 
 export interface CustomMeasurementPayload {
@@ -225,14 +228,29 @@ function mergeEntry(waiting: unknown, next: unknown): unknown {
   };
 }
 
+function checkInReadings({ fields, readings }: CheckInPayload) {
+  if (readings) return readings;
+  const { weight, bodyWaterPercentage } = fields;
+  return weight === undefined && bodyWaterPercentage === undefined
+    ? []
+    : [{ weight, bodyWaterPercentage }];
+}
+
+// The server pairs a percentage with the weight at that save (or the
+// first later weight). Even two weight edits can matter for existing water.
+function mergeCheckIn(waiting: unknown, next: unknown): CheckInPayload {
+  const previous = waiting as CheckInPayload;
+  const update = next as CheckInPayload;
+  const readings = [...checkInReadings(previous), ...checkInReadings(update)];
+  return {
+    entryDate: update.entryDate,
+    fields: { ...previous.fields, ...update.fields },
+    ...(previous.readings || readings.length > 1 ? { readings } : {}),
+  };
+}
+
 const MERGES: Record<string, (waiting: unknown, next: unknown) => unknown> = {
-  [CHECK_IN_UPSERT]: (waiting, next) => ({
-    ...(next as CheckInPayload),
-    fields: {
-      ...(waiting as CheckInPayload | null)?.fields,
-      ...(next as CheckInPayload).fields,
-    },
-  }),
+  [CHECK_IN_UPSERT]: mergeCheckIn,
   [MOOD_LOG]: mergeEntry,
   [JOURNAL_LOG]: mergeEntry,
   [MEDICATION_PRN_LOG]: mergeEntry,

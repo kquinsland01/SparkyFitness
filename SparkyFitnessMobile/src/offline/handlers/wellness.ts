@@ -69,6 +69,8 @@ import {
 import { getDeviceTimezone } from '../../utils/dateUtils';
 import { doseEntryLookup } from '../../utils/medications';
 import { accountGeneration } from '../accountGeneration';
+import { getOfflineDb } from '../db';
+import { updateOutboxRow } from '../outbox';
 import { withDoseLock } from '../doseLock';
 import { sendResultFromError } from '../syncEngine';
 import type {
@@ -142,9 +144,40 @@ export function register(
   registerOutboxHandler(handler);
 }
 
-async function sendCheckIn(row: OutboxRow, config: Config): Promise<void> {
-  const { entryDate, fields } = row.payload as CheckInPayload;
-  await upsertCheckIn({ entryDate, ...fields }, config);
+async function sendCheckIn(
+  row: OutboxRow,
+  config: Config
+): Promise<void | SendResult> {
+  const { entryDate, fields, readings } = row.payload as CheckInPayload;
+  if (!readings?.length) {
+    await upsertCheckIn({ entryDate, ...fields }, config);
+    return;
+  }
+
+  const generation = accountGeneration();
+  const remaining = [...readings];
+  const other = { ...fields };
+  delete other.weight;
+  delete other.bodyWaterPercentage;
+  while (remaining.length) {
+    if (generation !== accountGeneration()) return { outcome: 'retry' };
+    const reading = remaining.shift();
+    await upsertCheckIn(
+      { entryDate, ...reading, ...(remaining.length ? {} : other) },
+      config
+    );
+    if (!remaining.length) return;
+    // Resume after confirmed edits on retry. If a new save took the row
+    // back to pending, leave that newer payload alone for the next run.
+    const saved = await updateOutboxRow(
+      await getOfflineDb(),
+      row.id,
+      { payload: { entryDate, fields, readings: remaining } },
+      undefined,
+      { onlyIfStatus: 'sending' }
+    );
+    if (!saved) return;
+  }
 }
 
 async function sendCustomMeasurement(
