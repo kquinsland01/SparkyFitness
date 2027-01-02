@@ -9,6 +9,7 @@ import '@testing-library/jest-dom';
 import * as labApi from '@/api/Labs/labResultsApi';
 import { HttpApiError } from '@/api/api';
 import { toast } from '@/hooks/use-toast';
+import { parseLabRanges } from '@workspace/shared';
 import Labs from '@/pages/Labs/Labs';
 import { customMarker, first, result, wrapper } from './labsTestKit';
 
@@ -77,6 +78,28 @@ beforeEach(() => {
 });
 
 describe('Labs page', () => {
+  it('labels a custom fallback in the status and chart', async () => {
+    const latest = result({
+      marker_key: null,
+      custom_marker_id: customMarker().id,
+      unit: 'umol/L',
+      value_numeric: 25,
+      ref_range_low: null,
+      ref_range_high: null,
+    });
+    api.listLatestLabResults.mockResolvedValue([latest]);
+    api.listLabResults.mockResolvedValue([latest]);
+    renderPage();
+    expect(
+      await screen.findByText(/Custom marker default/)
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Homocysteine'));
+    expect(
+      await screen.findByText('Custom marker default')
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Sparky preset/)).toBeNull();
+  });
+
   it('explains the shared collection fields on a manual report and omits them on save', async () => {
     const linked = result({
       report_id: 'report',
@@ -151,6 +174,49 @@ describe('Labs page', () => {
       else expect(body).not.toHaveProperty('report_revision');
     }
   );
+
+  it('requires confirmation before a unit correction clears imported report ranges', async () => {
+    const linked = result({
+      report_id: 'report',
+      report_origin: 'imported',
+      report_revision: 4,
+      source: 'report',
+      original_ranges: null,
+      ranges: parseLabRanges('%', { good: '4-6', optimal: '', fair: '' }),
+    });
+    api.listLabResults.mockResolvedValue([linked]);
+    api.listLatestLabResults.mockResolvedValue([linked]);
+    api.updateLabResult.mockResolvedValue(linked);
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /HbA1c/ }));
+    fireEvent.click(
+      first(await screen.findAllByRole('button', { name: 'Edit' }))
+    );
+    const save = screen.getByRole('button', { name: 'Save' });
+    const unit = screen.getByLabelText('Unit');
+    expect(save).toBeEnabled();
+    fireEvent.change(unit, { target: { value: 'mmol/mol' } });
+    expect(save).toBeDisabled();
+    fireEvent.click(
+      screen.getByRole('checkbox', { name: /Clear the current/ })
+    );
+    expect(save).toBeEnabled();
+    fireEvent.change(unit, { target: { value: '%' } });
+    expect(save).toBeEnabled();
+    expect(
+      screen.queryByRole('checkbox', { name: /Clear the current/ })
+    ).toBeNull();
+    fireEvent.change(unit, { target: { value: 'mmol/mol' } });
+    expect(save).toBeDisabled();
+    fireEvent.click(
+      screen.getByRole('checkbox', { name: /Clear the current/ })
+    );
+    fireEvent.click(save);
+    await waitFor(() => expect(api.updateLabResult).toHaveBeenCalledTimes(1));
+    const body = first(api.updateLabResult.mock.calls)[1];
+    expect(body).toMatchObject({ unit: 'mmol/mol', report_revision: 4 });
+    expect(body).not.toHaveProperty('ranges');
+  });
 
   it('clears only the imported lab without resubmitting a future date or qualifier', async () => {
     const linked = result({
@@ -293,6 +359,62 @@ describe('Labs page', () => {
     ).toBeInTheDocument();
     expect(screen.getByTestId('lab-marker-chart')).toBeInTheDocument();
     expect(screen.queryByText('Unit missing')).toBeNull();
+    expect(screen.queryByText(/not plotted/)).toBeNull();
+  });
+
+  it('recognizes marker-specific range units in By date', async () => {
+    api.listAllLabResults.mockResolvedValue([
+      result({
+        marker_key: 'sodium',
+        value_numeric: 140,
+        unit: 'mEq/L',
+        ranges: parseLabRanges('mmol/L', {
+          good: '135-145',
+          optimal: '',
+          fair: '',
+        }),
+      }),
+    ]);
+    renderPage();
+    fireEvent.mouseDown(await screen.findByRole('tab', { name: 'By date' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'By date' }));
+    expect(
+      await screen.findByRole('img', { name: '140 mEq/L · Good' })
+    ).toBeInTheDocument();
+  });
+
+  it('keeps a qualified result in history without claiming there are no results', async () => {
+    const bound = result({ value_text: '<', value_numeric: 5 });
+    api.listLatestLabResults.mockResolvedValue([bound]);
+    api.listLabResults.mockResolvedValue([bound]);
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /HbA1c/ }));
+    await screen.findByRole('button', { name: 'Delete result' });
+    expect(screen.getAllByText('< 5 %').length).toBeGreaterThan(0);
+    expect(screen.queryByText('No results yet')).toBeNull();
+    expect(screen.queryByTestId('lab-marker-chart')).toBeNull();
+    expect(screen.queryByText(/not plotted/)).toBeNull();
+    expect(screen.queryByText(/Reference range:/)).toBeNull();
+  });
+
+  it('uses the latest exact value for chart units and reference even after a qualified result', async () => {
+    const bound = result({ value_text: '<', value_numeric: 5 });
+    api.listLatestLabResults.mockResolvedValue([bound]);
+    api.listLabResults.mockResolvedValue([
+      bound,
+      result({
+        id: 'older',
+        entry_date: '2026-03-01',
+        value_numeric: 34,
+        unit: 'mmol/mol',
+        ref_range_low: 20,
+        ref_range_high: 42,
+      }),
+    ]);
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /HbA1c/ }));
+    expect(await screen.findByText(/20 - 42 mmol\/mol/)).toBeInTheDocument();
+    expect(screen.getByTestId('lab-marker-chart')).toBeInTheDocument();
     expect(screen.queryByText(/not plotted/)).toBeNull();
   });
 

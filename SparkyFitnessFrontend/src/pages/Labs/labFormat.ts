@@ -14,6 +14,12 @@ const NUMBER_FORMAT = new Intl.NumberFormat(undefined, {
 /** A lab number with the decimals it was entered with, in the browser locale. */
 export const labNumber = (value: number): string => NUMBER_FORMAT.format(value);
 
+// Keep strict range endpoints distinguishable from nearly equal results.
+export const labEditNumber = (value: number): string => {
+  const display = labNumber(value);
+  return parseLabValue(display) === value ? display : String(value);
+};
+
 /**
  * The number a field holds: the number it was filled in with while it still
  * shows that number's formatted text, so an untouched value is saved exactly,
@@ -23,7 +29,7 @@ export const exactLabValue = (
   text: string,
   original: number | null | undefined
 ): number | null =>
-  original != null && text.trim() === labNumber(original)
+  original != null && text.trim() === labEditNumber(original)
     ? original
     : parseLabValue(text);
 
@@ -38,7 +44,7 @@ export const exactRangeBound = (
 };
 
 export const formatLabValue = (value: number, unit: string): string =>
-  unit ? `${labNumber(value)} ${unit}` : labNumber(value);
+  unit ? `${labEditNumber(value)} ${unit}` : labEditNumber(value);
 
 /** "4 - 5.6 %", "≤ 200 mg/dL", "≥ 40 mg/dL", or null with no range. */
 export const formatLabRange = (
@@ -48,9 +54,9 @@ export const formatLabRange = (
 ): string | null => {
   const suffix = unit ? ` ${unit}` : '';
   if (low != null && high != null)
-    return `${labNumber(low)} - ${labNumber(high)}${suffix}`;
-  if (high != null) return `≤ ${labNumber(high)}${suffix}`;
-  if (low != null) return `≥ ${labNumber(low)}${suffix}`;
+    return `${labEditNumber(low)} - ${labEditNumber(high)}${suffix}`;
+  if (high != null) return `≤ ${labEditNumber(high)}${suffix}`;
+  if (low != null) return `≥ ${labEditNumber(low)}${suffix}`;
   return null;
 };
 

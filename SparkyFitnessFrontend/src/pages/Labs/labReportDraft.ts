@@ -1,5 +1,8 @@
 import {
   LAB_MARKER_PRESETS,
+  parseLabRanges,
+  sameLabRangeUnit,
+  type LabRangeSnapshot,
   labPresetDefaults,
   sameLabUnit,
   type LabMarker,
@@ -9,9 +12,18 @@ import {
 } from '@workspace/shared';
 import { generateClientId } from '@/utils/generateClientId';
 import type { LabMarkerSearchChoice as Choice } from './LabMarkerSearch';
-import { exactLabValue, exactRangeBound, labNumber } from './labFormat';
+import { exactLabValue, exactRangeBound, labEditNumber } from './labFormat';
 
+export function rangeLabels(ranges?: LabRangeSnapshot | null) {
+  return {
+    optimal: ranges?.optimal?.label ?? '',
+    good: ranges?.good?.label ?? '',
+    fair: ranges?.fair?.label ?? '',
+  };
+}
 export type ReportRow = {
+  bands: ReturnType<typeof rangeLabels>;
+  bandsUnit: string;
   key: string;
   saved?: LabResultResponse;
   referenceSource?: LabResultResponse;
@@ -67,7 +79,7 @@ function defaultUnit(pick: Choice, markers: LabMarker[], sex: LabSex | null) {
   return preset ? labPresetDefaults(preset, sex).unit : '';
 }
 
-const rendered = (n?: number | null) => (n == null ? '' : labNumber(n));
+const rendered = (n?: number | null) => (n == null ? '' : labEditNumber(n));
 
 export function previousReference(row: ReportRow, markers: LabMarker[]) {
   const { marker } = row;
@@ -100,6 +112,8 @@ export function copyReference(referenceSource: LabResultResponse) {
 
 export function newRow(marker?: LabMarker | null): ReportRow {
   return {
+    bands: rangeLabels(null),
+    bandsUnit: '',
     key: generateClientId(),
     marker: marker ? choiceFor(marker) : null,
     unit: marker?.latest?.unit ?? marker?.unit ?? '',
@@ -128,6 +142,8 @@ export function savedRow(
         }
       : null;
   return {
+    bands: rangeLabels(saved.ranges),
+    bandsUnit: saved.ranges?.unit ?? saved.unit,
     key: saved.id,
     saved,
     fasting: saved.fasting,
@@ -138,7 +154,7 @@ export function savedRow(
     value:
       saved.value_numeric === null
         ? (saved.value_text ?? '')
-        : labNumber(saved.value_numeric),
+        : labEditNumber(saved.value_numeric),
     low: rendered(saved.ref_range_low),
     high: rendered(saved.ref_range_high),
     notes: saved.notes ?? '',
@@ -169,6 +185,8 @@ export function chooseReportMarker(
   // Picking a different marker must not relabel a number already entered.
   // Bounds from the previous marker don't describe the new one.
   return {
+    bands: rangeLabels(null),
+    bandsUnit: '',
     ...pick,
     unit:
       row.unitEdited || row.value.trim()
@@ -199,8 +217,25 @@ export function prepareRow(row: ReportRow) {
     (low.value !== null && high.value !== null && low.value > high.value)
   )
     return { error: 'range' } as const;
+  let ranges: LabRangeSnapshot | null;
+  try {
+    ranges = parseLabRanges(row.bandsUnit, row.bands);
+  } catch {
+    return { error: 'bands' } as const;
+  }
+  if (
+    ranges &&
+    (row.text ||
+      !sameLabRangeUnit(
+        row.bandsUnit,
+        row.unit,
+        marker.kind === 'builtin' ? marker.key : null
+      ))
+  )
+    return { error: 'bands' } as const;
   return {
     result: {
+      ...(ranges || saved?.ranges ? { ranges } : {}),
       ...(saved ? { id: saved.id } : {}),
       ...(marker.kind === 'builtin'
         ? { marker_key: marker.key }

@@ -59,6 +59,7 @@ import ClinicalRecordImportDialog from '@/pages/Settings/ClinicalRecordImportDia
 import { invalidateClinicalRecords } from '@/hooks/ClinicalRecords/useClinicalRecords';
 import LabMarkerChart from './LabMarkerChart';
 import { LabReportHistory, LabReportViewer } from './LabReportHistory';
+import LabRangeBar, { ReportRangeNotice } from './LabRangeBar';
 import LabReportEditor from './LabReportEditor';
 import LabResultDialog from './LabResultDialog';
 import { usePreferences } from '@/contexts/PreferencesContext';
@@ -169,8 +170,18 @@ const ProfileLabs = ({
     range,
     fallback,
     unitless,
-  } = labMarkerHistory(allResults, selected, fastingFilter);
+  } = labMarkerHistory(allResults, selected, fastingFilter, {
+    exactOnly: true,
+  });
   const chartUnit = lastPlotted?.unit ?? '';
+  const referenceSource = (marker: LabMarker, result?: LabResultResponse) => {
+    if (result?.ref_range_low != null || result?.ref_range_high != null)
+      return null;
+    return marker.markerKey
+      ? t('labs.report.preset', 'Sparky preset')
+      : t('labs.report.customDefault', 'Custom marker default');
+  };
+  const chartSource = selected && referenceSource(selected, lastPlotted);
 
   const statusLabel = (result: LabResultResponse, marker: LabMarker) => {
     if (result.value_text) return null;
@@ -179,6 +190,7 @@ const ProfileLabs = ({
       marker === selected ? fallback : marker
     );
     if (status === 'unknown') return null;
+    const source = referenceSource(marker, result);
     const text =
       status === 'low'
         ? t('labs.status.low', 'Low')
@@ -186,8 +198,12 @@ const ProfileLabs = ({
           ? t('labs.status.high', 'High')
           : t('labs.status.inRange', 'In range');
     return (
-      <Badge className="shrink-0" variant={statusVariant(status)}>
-        {text}
+      <Badge
+        className="min-w-0 max-w-full flex-wrap whitespace-normal break-words"
+        variant={statusVariant(status)}
+      >
+        <span>{text}</span>
+        {source && <span className="ml-1">· {source}</span>}
       </Badge>
     );
   };
@@ -414,7 +430,7 @@ const ProfileLabs = ({
                             </div>
                           </div>
                           {marker.latest && (
-                            <div className="flex max-w-[60%] shrink-0 items-center gap-2">
+                            <div className="flex min-w-0 max-w-[60%] flex-wrap items-center justify-end gap-2">
                               <span className="min-w-0 break-words text-sm">
                                 {labResultText(marker.latest)}
                               </span>
@@ -478,6 +494,11 @@ const ProfileLabs = ({
                   <CardContent className="space-y-4">
                     {formatLabRange(range.low, range.high, chartUnit) && (
                       <p className="text-sm text-muted-foreground">
+                        {chartSource && (
+                          <Badge className="mr-2" variant="outline">
+                            {chartSource}
+                          </Badge>
+                        )}
                         {t(
                           'labs.referenceRange',
                           'Reference range: {{range}}',
@@ -530,7 +551,7 @@ const ProfileLabs = ({
                           'Could not load your lab results.'
                         )}
                       </p>
-                    ) : !points.length && notPlotted ? null : (
+                    ) : !points.length && results.length ? null : (
                       <LabMarkerChart
                         points={points}
                         unit={chartUnit}
@@ -559,7 +580,7 @@ const ProfileLabs = ({
                             .map((result) => (
                               <li
                                 key={result.id}
-                                className="flex items-center justify-between gap-2 p-3"
+                                className="flex flex-wrap items-center justify-between gap-2 p-3"
                               >
                                 <div>
                                   <div className="text-sm font-medium">
@@ -590,7 +611,7 @@ const ProfileLabs = ({
                                       : ''}
                                   </div>
                                 </div>
-                                <div className="flex items-center gap-1">
+                                <div className="flex flex-wrap items-center gap-1">
                                   <LabFastingBadge fasting={result.fasting} />
                                   {statusLabel(result, selected)}
                                   {editAction(result)}
@@ -621,9 +642,21 @@ const ProfileLabs = ({
                                     </>
                                   )}
                                 </div>
+                                {result.ranges && (
+                                  <div className="w-full">
+                                    <LabRangeBar
+                                      qualified={!!result.value_text}
+                                      value={result.value_numeric}
+                                      markerKey={result.marker_key}
+                                      unit={result.unit}
+                                      ranges={result.ranges}
+                                    />
+                                  </div>
+                                )}
                               </li>
                             ))}
                         </ul>
+                        {results.some((r) => r.ranges) && <ReportRangeNotice />}
                         {allResults.length >= LAB_HISTORY_LIMIT && (
                           <p className="text-xs text-muted-foreground">
                             {t(

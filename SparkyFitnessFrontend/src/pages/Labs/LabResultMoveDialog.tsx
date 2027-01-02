@@ -41,7 +41,7 @@ interface LabResultMoveDialogProps {
 
 /**
  * Moves one misfiled result to another marker: one of the user's own, or any
- * built-in marker. The result keeps its value, unit and range.
+ * built-in marker. The result keeps its value, unit and reference range.
  */
 const LabResultMoveDialog = ({
   owner,
@@ -95,7 +95,7 @@ const LabResultMoveDialog = ({
           <DialogDescription>
             {t(
               'labs.move.description',
-              'Move {{value}} from {{date}} to another marker. Its unit and range stay as they are.',
+              'Move {{value}} from {{date}} to another marker. Its unit and reference range stay the same. Report ranges with incompatible units will be cleared.',
               { value: labResultText(result), date: result.entry_date }
             )}
           </DialogDescription>

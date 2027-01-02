@@ -18,7 +18,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { exactLabValue, formatLabRange, labNumber } from './labFormat';
+import { exactLabValue, formatLabRange, labEditNumber } from './labFormat';
 import LabMarkerSearch from './LabMarkerSearch';
 
 /** Says where an imported result is saved: a built-in marker, one of the user's own, or a new one. */
@@ -44,7 +44,7 @@ export const LabMarkerSourceBadge = ({
 };
 
 const boundText = (bound: number | null) =>
-  bound === null ? '' : labNumber(bound);
+  bound === null ? '' : labEditNumber(bound);
 
 interface LabImportRowEditorProps {
   row: LabImportRow;
@@ -117,7 +117,7 @@ const LabImportRowEditor = ({
   const unitTooLong = labImportUnitTooLong(preview.unit);
   const printed = [
     row.result.name,
-    [labNumber(row.result.value), row.result.unit ?? ''].join(' ').trim(),
+    [labEditNumber(row.result.value), row.result.unit ?? ''].join(' ').trim(),
     formatLabRange(row.result.ref_low, row.result.ref_high, ''),
   ]
     .filter(Boolean)
