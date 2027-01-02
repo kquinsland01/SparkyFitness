@@ -237,10 +237,12 @@ describe('BloodPressureAddScreen', () => {
       fireEvent.changeText(screen.getByLabelText('Systolic'), '122');
       fireEvent.changeText(screen.getByLabelText('Diastolic'), '79');
       const calendar = screen.UNSAFE_getByType(CalendarSheet);
+      expect(calendar.props.hideToday).toBe(false);
       // Re-select the original date after the device moves back to Dec 30.
       fireEvent(calendar, 'selectDate', '2026-12-29');
       mockDeviceTimezone = 'America/Los_Angeles';
       fireEvent(calendar, 'selectDate', '2026-12-31');
+      expect(calendar.props.hideToday).toBe(true);
       expect(screen.getByText('Today')).toBeTruthy();
       expect(screen.queryByText(/date cannot be in the future/i)).toBeNull();
       fireEvent.press(screen.getByRole('button', { name: 'Save' }));
@@ -267,6 +269,7 @@ describe('BloodPressureAddScreen', () => {
         'selectDate',
         '2026-12-31'
       );
+      expect(screen.UNSAFE_getByType(CalendarSheet).props.hideToday).toBe(true);
       // Midnight falls within the five-minute clock tolerance. Only the date should block saving.
       fireEvent(screen.UNSAFE_getByType(TimeSheet), 'selectTime', '00:00');
       expect(screen.queryByText('Today')).toBeNull();

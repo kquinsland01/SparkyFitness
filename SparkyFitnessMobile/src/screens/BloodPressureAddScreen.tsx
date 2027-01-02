@@ -19,7 +19,7 @@ import { FooterSaveBar } from '../components/FormScreenChrome';
 import TimeSheet, { type TimeSheetRef } from '../components/TimeSheet';
 import { useNativeIOSHeadersActive } from '../services/nativeTabBarPreference';
 import { useScreenHeader } from '../hooks/useScreenHeader';
-import { useNowMs } from '../hooks/useDeviceClock';
+import { useNowMs, useToday } from '../hooks/useDeviceClock';
 import { useMobileFeatures } from '../hooks/useMobileFeatures';
 import { usePreferences } from '../hooks/usePreferences';
 import { formatTimeLabel } from '../utils/entryTimeDisplay';
@@ -71,6 +71,7 @@ const BloodPressureAddScreen: React.FC<Props> = ({ navigation, route }) => {
   // only added a note to.
   const [timezone] = useState(getDeviceTimezone);
   const now = useNowMs();
+  const deviceToday = useToday();
   const today = instantToDay(now, timezone);
   const originalDate = editing ? instantToDay(editing.at, timezone) : null;
   const clock = (at: number | Date): string => {
@@ -429,6 +430,7 @@ const BloodPressureAddScreen: React.FC<Props> = ({ navigation, route }) => {
       <CalendarSheet
         ref={calendarRef}
         selectedDate={date}
+        hideToday={deviceToday !== today}
         onSelectDate={(d) => {
           setDate(d);
           calendarRef.current?.dismiss();

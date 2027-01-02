@@ -13,6 +13,7 @@ import { useCSSVariable } from 'uniwind';
 import DateTimePicker, { type DateType } from 'react-native-ui-datepicker';
 import { useTranslation } from 'react-i18next';
 import { dayToPickerDate } from '@workspace/shared';
+import { useDeviceTimezone } from '../hooks/useDeviceClock';
 import { toLocalDateString } from '../utils/dateUtils';
 import Icon from './Icon';
 import {
@@ -49,6 +50,8 @@ interface CalendarSheetProps {
    */
   minDate?: string;
   maxDate?: string;
+  /** Hide the device-day outline when the form uses a different calendar day. */
+  hideToday?: boolean;
 }
 
 interface CalendarContentProps extends CalendarSheetProps {
@@ -70,7 +73,7 @@ function DayGridShown({ onShow }: { onShow: () => void }) {
 
 /**
  * The keyed boundary is deliberately inside BottomSheetModal. A changed
- * selectedDate starts a fresh calendar view, while the sheet itself remains
+ * selection or device zone rebuilds local-midnight dates. The sheet remains
  * mounted (and therefore does not dismiss or lose its lifecycle state).
  * Locale changes do not change this key, so manually navigated months survive
  * ordinary and language-driven rerenders.
@@ -85,6 +88,7 @@ const CalendarContent = ({
   markedDates,
   minDate,
   maxDate,
+  hideToday = false,
 }: CalendarContentProps) => {
   const { appLocale, presentation } = useCalendarPresentation();
   const { t } = useTranslation();
@@ -233,7 +237,7 @@ const CalendarContent = ({
         locale={presentation.locale}
         firstDayOfWeek={presentation.firstDayOfWeek}
         // The picker reads initialView only when it mounts.
-        key={`calendar-${presentation.locale}-${presentation.firstDayOfWeek}-${month}-${year}-${pickerView}-${minDate}-${maxDate}`}
+        key={`calendar-${presentation.locale}-${presentation.firstDayOfWeek}-${month}-${year}-${pickerView}-${minDate}-${maxDate}-${hideToday}`}
         components={{
           ...markedDayComponent,
           Weekday: (weekday) => (
@@ -263,7 +267,7 @@ const CalendarContent = ({
         styles={{
           selected: { backgroundColor: accentPrimary },
           selected_label: { color: '#FFFFFF' },
-          today: { borderColor: accentPrimary, borderWidth: 1 },
+          today: { borderColor: accentPrimary, borderWidth: hideToday ? 0 : 1 },
           day_label: { color: textPrimary },
           weekday_label: { color: textSecondary },
           month_selector_label: { color: textPrimary, fontWeight: '600' },
@@ -282,7 +286,11 @@ const CalendarContent = ({
 };
 
 const CalendarSheet = React.forwardRef<CalendarSheetRef, CalendarSheetProps>(
-  ({ selectedDate, onSelectDate, markedDates, minDate, maxDate }, ref) => {
+  (
+    { selectedDate, onSelectDate, markedDates, minDate, maxDate, hideToday },
+    ref
+  ) => {
+    const deviceZone = useDeviceTimezone();
     const bottomSheetRef = useRef<BottomSheetModal>(null);
     const { sheetStyle } = useSheetEdgeInsets();
     const [surfaceBg, textMuted, accentPrimary, textPrimary, textSecondary] =
@@ -332,7 +340,7 @@ const CalendarSheet = React.forwardRef<CalendarSheetRef, CalendarSheetProps>(
         onDismiss={handleDismiss}
       >
         <CalendarContent
-          key={selectedDate}
+          key={`${selectedDate}-${deviceZone}`}
           selectedDate={selectedDate}
           onSelectDate={(date) => {
             onSelectDate(date);
@@ -345,6 +353,7 @@ const CalendarSheet = React.forwardRef<CalendarSheetRef, CalendarSheetProps>(
           markedDates={markedDates}
           minDate={minDate}
           maxDate={maxDate}
+          hideToday={hideToday}
         />
       </BottomSheetModal>
     );
