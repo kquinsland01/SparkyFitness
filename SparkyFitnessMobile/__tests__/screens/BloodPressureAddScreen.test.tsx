@@ -1,6 +1,9 @@
 import React from 'react';
 import { fireEvent, render, waitFor } from '@testing-library/react-native';
+import { getCalendars } from 'expo-localization';
 import Toast from 'react-native-toast-message';
+import CalendarSheet from '../../src/components/CalendarSheet';
+import TimeSheet from '../../src/components/TimeSheet';
 import BloodPressureAddScreen from '../../src/screens/BloodPressureAddScreen';
 import {
   useCreateBloodPressure,
@@ -10,18 +13,7 @@ import {
 jest.mock('react-native-toast-message', () => ({ show: jest.fn() }));
 // The device zone can change while a screen is open; a test moves it through this.
 let mockDeviceTimezone = 'America/New_York';
-// getTodayDate reads the zone inside dateUtils, past this mock, so it follows the
-// mocked zone here too; otherwise the screen's default date (the runner's day)
-// and time (the mocked zone's clock) disagree when those days differ, and Save
-// reads the reading as in the future.
-jest.mock('../../src/utils/dateUtils', () => ({
-  ...jest.requireActual('../../src/utils/dateUtils'),
-  getDeviceTimezone: () => mockDeviceTimezone,
-  getTodayDate: () =>
-    new Intl.DateTimeFormat('en-CA', { timeZone: mockDeviceTimezone }).format(
-      new Date()
-    ),
-}));
+const baseCalendar = getCalendars()[0]!;
 // The footer button's own time-window guard would hide the screen's re-entry
 // check, so let every press through and test the screen on its own.
 jest.mock('../../src/utils/duplicatePress', () => ({
@@ -65,6 +57,12 @@ describe('BloodPressureAddScreen', () => {
     jest.clearAllMocks();
     mockFeatures.on = true;
     mockDeviceTimezone = 'America/New_York';
+
+    jest
+      .mocked(getCalendars)
+      .mockImplementation(() => [
+        { ...baseCalendar, timeZone: mockDeviceTimezone },
+      ]);
     createAsync.mockResolvedValue({});
     updateAsync.mockResolvedValue({});
     jest
@@ -230,6 +228,53 @@ describe('BloodPressureAddScreen', () => {
     expect(call.body).not.toHaveProperty('systolic_mmhg');
     expect(call.body).not.toHaveProperty('diastolic_mmhg');
     expect(call.body).not.toHaveProperty('timestamp');
+  });
+
+  it('validates the date in the opening zone after crossing midnight westward', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-12-31T06:30:30Z'));
+    try {
+      const screen = renderScreen();
+      fireEvent.changeText(screen.getByLabelText('Systolic'), '122');
+      fireEvent.changeText(screen.getByLabelText('Diastolic'), '79');
+      const calendar = screen.UNSAFE_getByType(CalendarSheet);
+      // Re-select the original date after the device moves back to Dec 30.
+      fireEvent(calendar, 'selectDate', '2026-12-29');
+      mockDeviceTimezone = 'America/Los_Angeles';
+      fireEvent(calendar, 'selectDate', '2026-12-31');
+      expect(screen.getByText('Today')).toBeTruthy();
+      expect(screen.queryByText(/date cannot be in the future/i)).toBeNull();
+      fireEvent.press(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() =>
+        expect(createAsync).toHaveBeenCalledWith(
+          expect.objectContaining({ timestamp: '2026-12-31T06:30:00.000Z' })
+        )
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('still rejects tomorrow in the draft zone even when the device has crossed midnight', () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-12-31T07:58:30Z'));
+    try {
+      mockDeviceTimezone = 'America/Los_Angeles';
+      const screen = renderScreen();
+      fireEvent.changeText(screen.getByLabelText('Systolic'), '122');
+      fireEvent.changeText(screen.getByLabelText('Diastolic'), '79');
+      mockDeviceTimezone = 'America/New_York';
+      fireEvent(
+        screen.UNSAFE_getByType(CalendarSheet),
+        'selectDate',
+        '2026-12-31'
+      );
+      // Midnight falls within the five-minute clock tolerance. Only the date should block saving.
+      fireEvent(screen.UNSAFE_getByType(TimeSheet), 'selectTime', '00:00');
+      expect(screen.queryByText('Today')).toBeNull();
+      expect(screen.getByText(/date cannot be in the future/i)).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('keeps a reading where it was when the device zone changes during a note-only edit', async () => {
