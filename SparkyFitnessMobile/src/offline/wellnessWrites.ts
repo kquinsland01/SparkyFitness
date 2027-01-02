@@ -37,15 +37,27 @@ import {
   MOOD_LOG,
   queueWellness,
   sendOrQueue,
+  withoutCheckInPlaceholders,
   type CheckInFields,
 } from './wellnessQueue';
 
-export function saveCheckIn(
+export async function saveCheckIn(
   params: { entryDate: string } & CheckInFields,
   /** The day as the screen last read it, shown until the save uploads. */
   current?: CheckInMeasurement
 ): Promise<CheckInMeasurement> {
   const { entryDate, ...fields } = params;
+  // Like the API, reject an empty edit before the form can report it saved.
+  const edits = withoutCheckInPlaceholders(fields);
+  if (
+    edits.weight != null &&
+    (!Number.isFinite(edits.weight) || edits.weight < 0)
+  ) {
+    throw new Error('Weight must be a positive number.');
+  }
+  if (!Object.values(edits).some((value) => value !== undefined)) {
+    throw new Error('At least one measurement is required.');
+  }
   return sendOrQueue({
     kind: CHECK_IN_UPSERT,
     entityId: entryDate,

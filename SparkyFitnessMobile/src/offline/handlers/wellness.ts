@@ -69,6 +69,8 @@ import {
 import { getDeviceTimezone } from '../../utils/dateUtils';
 import { doseEntryLookup } from '../../utils/medications';
 import { accountGeneration } from '../accountGeneration';
+import { getOfflineDb } from '../db';
+import { getOutboxRow, updateOutboxRow } from '../outbox';
 import { withDoseLock } from '../doseLock';
 import { sendResultFromError } from '../syncEngine';
 import type {
@@ -90,6 +92,8 @@ import {
   SYMPTOM_FREE_SET,
   SYMPTOM_LOG,
   WELLNESS_PAYLOAD_VERSION,
+  checkInReadings,
+  withoutCheckInPlaceholders,
   type BowelPayload,
   type CheckInPayload,
   type CustomMeasurementPayload,
@@ -142,9 +146,65 @@ export function register(
   registerOutboxHandler(handler);
 }
 
-async function sendCheckIn(row: OutboxRow, config: Config): Promise<void> {
-  const { entryDate, fields } = row.payload as CheckInPayload;
-  await upsertCheckIn({ entryDate, ...fields }, config);
+// A save during the request appends to this row and sets it back to pending.
+// Remove only the confirmed head, even on the final request. Read and update
+// inside one transaction so a later save cannot lose its pending edits.
+async function confirmReading(
+  row: OutboxRow,
+  sent: NonNullable<CheckInPayload['readings']>[number]
+): Promise<boolean> {
+  const db = await getOfflineDb();
+  return db.transaction(async (tx) => {
+    const current = await getOutboxRow(tx, row.id);
+    if (
+      !current ||
+      (current.status !== 'sending' && current.status !== 'pending')
+    )
+      return false;
+    const payload = current.payload as CheckInPayload;
+    const [head, ...rest] = checkInReadings(payload);
+    if (
+      !head ||
+      head.weight !== sent.weight ||
+      head.bodyWaterPercentage !== sent.bodyWaterPercentage
+    )
+      return false;
+    await updateOutboxRow(tx, row.id, {
+      payload: { ...payload, readings: rest },
+    });
+    return current.status === 'sending';
+  });
+}
+
+async function sendCheckIn(
+  row: OutboxRow,
+  config: Config
+): Promise<void | SendResult> {
+  const payload = row.payload as CheckInPayload;
+  const { entryDate, fields } = payload;
+  const readings = checkInReadings(payload);
+  const other = { ...withoutCheckInPlaceholders(fields) };
+  delete other.weight;
+  delete other.bodyWaterPercentage;
+  if (!readings.length) {
+    if (Object.keys(other).length)
+      await upsertCheckIn({ entryDate, ...other }, config);
+    return;
+  }
+
+  const generation = accountGeneration();
+  for (const [index, reading] of readings.entries()) {
+    if (generation !== accountGeneration()) return { outcome: 'retry' };
+    await upsertCheckIn(
+      {
+        entryDate,
+        ...reading,
+        ...(index === readings.length - 1 ? other : {}),
+      },
+      config
+    );
+    if (!(await confirmReading(row, reading))) return;
+  }
 }
 
 async function sendCustomMeasurement(

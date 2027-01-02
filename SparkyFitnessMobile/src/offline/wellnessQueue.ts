@@ -100,7 +100,10 @@ export type CheckInFields = Partial<
 
 export interface CheckInPayload {
   entryDate: string;
+  /** Latest values for the offline day overlay. */
   fields: CheckInFields;
+  /** Ordered patches still to send when combining values would change the water mass. */
+  readings?: Pick<CheckInFields, 'weight' | 'bodyWaterPercentage'>[];
 }
 
 export interface CustomMeasurementPayload {
@@ -225,14 +228,55 @@ function mergeEntry(waiting: unknown, next: unknown): unknown {
   };
 }
 
-const MERGES: Record<string, (waiting: unknown, next: unknown) => unknown> = {
-  [CHECK_IN_UPSERT]: (waiting, next) => ({
-    ...(next as CheckInPayload),
+// Match the check-in API: zero weight and body fat are placeholders, null is an
+// explicit clear. Never let a placeholder become a request on its own.
+export function withoutCheckInPlaceholders(
+  fields: CheckInFields
+): CheckInFields {
+  if (fields.weight !== 0 && fields.bodyFatPercentage !== 0) return fields;
+  const copy = { ...fields };
+  if (copy.weight === 0) delete copy.weight;
+  if (copy.bodyFatPercentage === 0) delete copy.bodyFatPercentage;
+  return copy;
+}
+
+export function checkInReadings({ fields, readings }: CheckInPayload) {
+  // An empty list means the weight and water were already confirmed.
+  // Keep fields intact for display while other edits are pending.
+  // Older forms could queue a negative weight. Once corrected or cleared in
+  // the latest fields, it must not block replay of the correction or water.
+  const hasValidWeightEdit = fields.weight === null || (fields.weight ?? 0) > 0;
+  return (readings ?? [fields]).flatMap((patch) => {
+    const { weight: rawWeight, bodyWaterPercentage } =
+      withoutCheckInPlaceholders(patch);
+    const weight =
+      hasValidWeightEdit && rawWeight != null && rawWeight < 0
+        ? undefined
+        : rawWeight;
+    return weight === undefined && bodyWaterPercentage === undefined
+      ? []
+      : [{ weight, bodyWaterPercentage }];
+  });
+}
+
+// The server pairs a percentage with the weight at that save (or the
+// first later weight). Even two weight edits can matter for existing water.
+function mergeCheckIn(waiting: unknown, next: unknown): CheckInPayload {
+  const previous = waiting as CheckInPayload;
+  const update = next as CheckInPayload;
+  const readings = [...checkInReadings(previous), ...checkInReadings(update)];
+  return {
+    entryDate: update.entryDate,
     fields: {
-      ...(waiting as CheckInPayload | null)?.fields,
-      ...(next as CheckInPayload).fields,
+      ...withoutCheckInPlaceholders(previous.fields),
+      ...withoutCheckInPlaceholders(update.fields),
     },
-  }),
+    ...(previous.readings || readings.length > 1 ? { readings } : {}),
+  };
+}
+
+const MERGES: Record<string, (waiting: unknown, next: unknown) => unknown> = {
+  [CHECK_IN_UPSERT]: mergeCheckIn,
   [MOOD_LOG]: mergeEntry,
   [JOURNAL_LOG]: mergeEntry,
   [MEDICATION_PRN_LOG]: mergeEntry,

@@ -35,6 +35,7 @@ import {
   CUSTOM_MEASUREMENT_SET,
   MOOD_LOG,
   waitingRows,
+  withoutCheckInPlaceholders,
   type CheckInFields,
   type CheckInPayload,
   type CustomMeasurementPayload,
@@ -171,8 +172,9 @@ export function withCheckInFields(
   fields: CheckInFields
 ): CheckInMeasurement {
   const next: CheckInMeasurement = { ...day, entry_date: entryDate };
-  for (const key of Object.keys(fields) as (keyof CheckInFields)[]) {
-    next[CHECK_IN_COLUMNS[key]] = fields[key];
+  const edits = withoutCheckInPlaceholders(fields);
+  for (const key of Object.keys(edits) as (keyof CheckInFields)[]) {
+    next[CHECK_IN_COLUMNS[key]] = edits[key];
   }
   return next;
 }
