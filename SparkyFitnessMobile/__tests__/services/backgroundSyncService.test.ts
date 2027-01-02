@@ -205,7 +205,7 @@ jest.mock('../../src/HealthMetrics', () => ({
       aggregationStrategy: 'min-max-avg',
     },
     {
-      id: 'sleep',
+      id: 'sleepSession',
       recordType: 'SleepSession',
       preferenceKey: 'isSleepSyncEnabled',
       defaultLabel: 'Sleep',
@@ -770,6 +770,80 @@ describe('performBackgroundSync (via triggerManualSync)', () => {
       expect(healthService.getAggregatedStepsByDate).toHaveBeenCalledWith(
         expectedAggregatedStart,
         now
+      );
+    });
+
+    test.each([new Date(2026, 2, 8, 10), new Date(2026, 10, 1, 10)])(
+      'recovers a completed overnight Android sleep after a 06:00 sync (%s)',
+      async (now) => {
+        Object.defineProperty(Platform, 'OS', {
+          configurable: true,
+          value: 'android',
+        });
+        jest.setSystemTime(now);
+        const cursor = new Date(now);
+        cursor.setHours(6);
+        storage.loadLastSyncedTime.mockResolvedValue(cursor.toISOString());
+        const yesterday = new Date(now);
+        yesterday.setDate(now.getDate() - 1);
+        yesterday.setHours(0);
+        const bedtime = new Date(yesterday);
+        bedtime.setHours(23);
+        const wake = new Date(cursor);
+        wake.setHours(8);
+        const sleep = {
+          startTime: bedtime.toISOString(),
+          endTime: wake.toISOString(),
+        };
+        healthService.transformHealthRecords.mockImplementation((data) => data);
+        healthService.loadHealthPreference.mockImplementation((key: string) =>
+          Promise.resolve(
+            ['isSleepSyncEnabled', 'isWeightSyncEnabled'].includes(key)
+          )
+        );
+        // Health Connect filters by the start of a session. The completed
+        // night wasn't available when a different metric advanced the cursor.
+        healthService.readHealthRecords.mockImplementation(
+          async (type: string, start: Date) =>
+            type === 'SleepSession' && start <= bedtime ? [sleep] : []
+        );
+        await performBackgroundSync('background');
+        expect(healthService.readHealthRecords).toHaveBeenCalledWith(
+          'SleepSession',
+          yesterday,
+          now
+        );
+        expect(healthService.aggregateSleepSessions).toHaveBeenCalledWith([
+          sleep,
+        ]);
+        expect(api.syncHealthData).toHaveBeenCalledWith(
+          [sleep],
+          expect.anything()
+        );
+        expect(healthService.readHealthRecords).toHaveBeenCalledWith(
+          'Weight',
+          new Date(cursor.getTime() - 6 * 3600000),
+          now
+        );
+      }
+    );
+
+    test('keeps a wider sleep window when the Android cursor is older', async () => {
+      Object.defineProperty(Platform, 'OS', {
+        configurable: true,
+        value: 'android',
+      });
+      const cursor = new Date(2024, 0, 11, 6);
+      storage.loadLastSyncedTime.mockResolvedValue(cursor.toISOString());
+      healthService.loadHealthPreference.mockImplementation((key: string) =>
+        Promise.resolve(key === 'isSleepSyncEnabled')
+      );
+      healthService.readHealthRecords.mockResolvedValue([]);
+      await performBackgroundSync('background');
+      expect(healthService.readHealthRecords).toHaveBeenCalledWith(
+        'SleepSession',
+        new Date(2024, 0, 10),
+        new Date()
       );
     });
 

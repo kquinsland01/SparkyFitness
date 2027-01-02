@@ -310,7 +310,11 @@ const runBackgroundSync = async (taskId: string): Promise<void> => {
     // Session reads use the cursor minus a 6h overlap so late-arriving records are
     // still picked up; day-aggregated reads align to start-of-day so complete daily
     // values are sent, never partial-window slices (see buildBackgroundWindows).
-    const windows = buildBackgroundWindows(lastSyncedTimeStr);
+    const windows = buildBackgroundWindows(
+      lastSyncedTimeStr,
+      new Date(),
+      Platform.OS
+    );
 
     addLog(
       `[Background Sync] Syncing sessions from ${windows.sessionStart.toISOString()}, aggregated from ${windows.aggregatedStart.toISOString()} to ${windows.end.toISOString()}`,

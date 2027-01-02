@@ -38,6 +38,8 @@ export const ceilToLocalDayStart = (date: Date): Date => {
  */
 export interface SyncWindows {
   sessionStart: Date;
+  /** Android incremental reads can miss a sleep still underway at the cursor. */
+  sleepStart?: Date;
   aggregatedStart: Date;
   end: Date;
   /**
@@ -57,6 +59,13 @@ export const getRawReadStart = (
   // The server replaces a source's workouts for each day touched by an
   // upload. A mid-day start would drop the morning's workouts.
   let start = windows.sessionStart;
+  if (
+    metric.id === 'sleepSession' &&
+    windows.sleepStart &&
+    windows.sleepStart < start
+  ) {
+    start = windows.sleepStart;
+  }
   if (metric.id === 'exerciseSession' && windows.aggregatedStart < start) {
     start = windows.aggregatedStart;
   }
@@ -157,7 +166,8 @@ export const MAX_BACKGROUND_LOOKBACK_DAYS = 14;
 
 export const buildBackgroundWindows = (
   lastSyncedTime: string | null,
-  now: Date = new Date()
+  now: Date = new Date(),
+  platform?: string
 ): SyncWindows => {
   const lastSynced = lastSyncedTime
     ? new Date(lastSyncedTime)
@@ -174,10 +184,18 @@ export const buildBackgroundWindows = (
   // >= so a start exactly on the floor is not reported as shortened.
   const withinFloor = hasValidRequestedStart && requestedStart >= floor;
   const sessionStart = withinFloor ? requestedStart : floor;
+  // Health Connect filters by session start. A night still in progress
+  // at the last sync may start more than six hours earlier. Anchor to the
+  // cursor, not today: a failed run may delay recovery by several days.
+  const sleepStart =
+    platform === 'android' && withinFloor
+      ? alignToLocalDayStart(addLocalDays(lastSynced, -1))
+      : undefined;
   return {
     sessionStart,
     aggregatedStart: alignToLocalDayStart(sessionStart),
     end: now,
+    ...(sleepStart && { sleepStart: sleepStart < floor ? floor : sleepStart }),
     // Set only when the clamp actually shortened the window, so the caller can
     // tell the user which span the background task will not cover. Reported as
     // data rather than logged here to keep these date helpers side-effect free.
