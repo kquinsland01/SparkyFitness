@@ -17,9 +17,9 @@ Open **Settings → Health Sync** and find **Write to Apple Health** (iPhone) or
 | **Exercise**                         | One workout per session, with active calories and distance. See [Sending Workouts to Health Apps](/features/exercises/workouts-to-health).                                                                               | yes    | yes     |
 | **Estimated VO2 max**                | The run-based VO2 max estimate, one value per day you ran, at noon. See below.                                                                                                                                           | yes    | yes     |
 | **Toothbrushing**                    | Each brush you logged or timed, with its duration. Health Connect has no record for it.                                                                                                                                  | yes    | no      |
-| **Weight**, **Body Fat**, **Height** | The day's value from your check-in (Measurements), at noon.                                                                                                                                                              | yes    | yes     |
-| **Waist Circumference**              | The day's waist from your check-in, at noon. Health Connect has no record for it.                                                                                                                                        | yes    | no      |
-| **Bone Mass**, **Body Water Mass**   | The day’s check-in at noon. See the body water note below.                                                                                                                                                               | no     | yes     |
+| **Weight**, **Body Fat**, **Height** | The day's value from your check-in (Measurements).                                                                                                                                                              | yes    | yes     |
+| **Waist Circumference**              | The day's waist from your check-in. Health Connect has no record for it.                                                                                                                                        | yes    | no      |
+| **Bone Mass**, **Body Water Mass**   | The day’s check-in. See the body water note below.                                                                                                                                                               | no     | yes     |
 
 **Body water on Android.** SparkyFitness saves the mass your scale reports. If it sends a percentage, SparkyFitness calculates the mass from the matching weight or, if there is no match, estimates it from that day’s weight.
 
@@ -35,7 +35,7 @@ The **Estimated VO2 max** switch is different from the others: the number is a m
 
 ## When it is written
 
-Writing happens during each sync, in the background or when you open the app. Body measurements have no time of day in SparkyFitness, so they are written at 12:00 on their day, and today's value goes out on the first sync after noon. When you turn a switch on, yesterday and today are written. After that, each sync writes the days since the previous one, starting the day before it: if you sync every day, that is yesterday and today; after a few days without syncing it catches up on up to seven days.
+Writing happens during each sync, in the background or when you open the app. Each body measurement uses its own recorded time when available. A 07:00 weight can sync at 08:00 even if you measure body fat at 18:00. If the time is unknown or your server does not supply it, the app uses local noon and waits until then to write today’s value. When you turn a switch on, yesterday and today are written. After that, each sync writes the days since the previous one, starting the day before it: if you sync every day, that is yesterday and today; after a few days without syncing it catches up on up to seven days.
 
 Within that window, the next sync replaces or removes a copy you edited or deleted in SparkyFitness. It skips unchanged days.
 

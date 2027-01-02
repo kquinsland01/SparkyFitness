@@ -14,6 +14,8 @@ export interface CheckInMeasurement {
 }
 
 export interface CheckInMeasurementRange {
+  /** Measurement instants keyed by check-in field, absent on older servers. */
+  measured_at?: Record<string, string> | null;
   id: string;
   user_id: string;
   entry_date: string;

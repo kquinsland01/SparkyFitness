@@ -282,28 +282,30 @@ export const mapDietarySample = (
 // Value Transformers - extract value and date from raw records
 // ============================================================================
 
+function bodyReading(value: number | null, time: unknown) {
+  const date = getDateString(time);
+  if (value === null || !date) return null;
+  // Keep HealthKit's measurement instant alongside its existing diary day.
+  // A date-only string has no known measurement time.
+  const timestamp =
+    time instanceof Date
+      ? time.toISOString()
+      : typeof time === 'string' && /T.*(?:Z|[+-]\d\d:\d\d)$/.test(time)
+        ? time
+        : undefined;
+  return { value, date, timestamp };
+}
+
 const VALUE_TRANSFORMERS: Record<string, ValueTransformer> = {
   // Weight-like records with nested objects
   Weight: (rec) => {
     const value = extractNestedValue(rec, 'weight', 'inKilograms');
-    const date = getDateString(rec.time);
-    if (value === null || !date) return null;
-    // Keep HealthKit's measurement instant alongside its existing diary day.
-    // A date-only string has no known measurement time.
-    const timestamp =
-      rec.time instanceof Date
-        ? rec.time.toISOString()
-        : typeof rec.time === 'string' &&
-            /T.*(?:Z|[+-]\d\d:\d\d)$/.test(rec.time)
-          ? rec.time
-          : undefined;
-    return { value, date, timestamp };
+    return bodyReading(value, rec.time);
   },
 
   Height: (rec) => {
     const value = extractNestedValue(rec, 'height', 'inMeters');
-    const date = getDateString(rec.time);
-    return value !== null && date ? { value, date } : null;
+    return bodyReading(value, rec.time);
   },
 
   LeanBodyMass: (rec) => {
@@ -351,8 +353,7 @@ const VALUE_TRANSFORMERS: Record<string, ValueTransformer> = {
   // Percentage records
   BodyFat: (rec) => {
     const value = extractNestedValue(rec, 'percentage', 'inPercent');
-    const date = getDateString(rec.time);
-    return value !== null && date ? { value, date } : null;
+    return bodyReading(value, rec.time);
   },
 
   OxygenSaturation: (rec) => {

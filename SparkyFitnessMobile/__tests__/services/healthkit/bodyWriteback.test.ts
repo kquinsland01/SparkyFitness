@@ -300,3 +300,89 @@ it.each([undefined, -1, Number.NaN])(
     expect(saveHealthPreference).not.toHaveBeenCalled();
   }
 );
+
+it('uses the selected metric time and updates a previously untimed sample just once', async () => {
+  const timed = row({
+    body_fat_percentage: 20,
+    measured_at: {
+      weight: DATE + 'T07:00:00Z',
+      body_fat_percentage: DATE + 'T18:07:00+01:00',
+    },
+  });
+  await writeBodyMetricForDate(
+    account,
+    'bodyFat',
+    DATE,
+    row({ body_fat_percentage: 20 }),
+    1,
+    AFTER
+  );
+  await writeBodyMetricForDate(account, 'bodyFat', DATE, timed, 2, AFTER);
+  await writeBodyMetricForDate(account, 'bodyFat', DATE, timed, 3, AFTER);
+  expect(mockSave).toHaveBeenCalledTimes(2);
+  expect(mockSave.mock.calls[1].slice(3, 5)).toEqual([
+    new Date(DATE + 'T17:07:00Z'),
+    new Date(DATE + 'T17:07:00Z'),
+  ]);
+  expect(mockDelete).toHaveBeenCalledTimes(1);
+});
+
+it('includes the measured instant across midnight without suppressing unrelated adjacent samples', async () => {
+  const time = new Date(2026, 4, 31, 23, 30);
+  const measurement = row({
+    weight: 80,
+    measured_at: { weight: time.toISOString() },
+  });
+  mockQuery.mockResolvedValue([{ quantity: 80, startDate: time }]);
+  await writeBodyMetricForDate(account, 'weight', DATE, measurement, 1, AFTER);
+  expect(mockSave).not.toHaveBeenCalled();
+  mockQuery.mockResolvedValue([
+    { quantity: 81, startDate: new Date(time.getTime() + 60000) },
+  ]);
+  await writeBodyMetricForDate(
+    account,
+    'weight',
+    DATE,
+    { ...measurement, weight: 81 },
+    2,
+    AFTER
+  );
+  expect(mockSave).toHaveBeenCalledTimes(1);
+});
+
+it('defers a future correction without losing the previous completion', async () => {
+  const key = 'writebackBodyWeightSig:' + DATE;
+  await writeBodyMetricForDate(
+    account,
+    'weight',
+    DATE,
+    row({ weight: 80 }),
+    1,
+    AFTER
+  );
+  const previous = store[key];
+  const future = row({
+    weight: 82,
+    measured_at: { weight: DATE + 'T21:00:00Z' },
+  });
+  await writeBodyMetricForDate(
+    account,
+    'weight',
+    DATE,
+    future,
+    2,
+    new Date(DATE + 'T20:59:00Z')
+  );
+  expect(store[key]).not.toEqual(previous);
+  await writeBodyMetricForDate(
+    account,
+    'weight',
+    DATE,
+    row({ weight: 80 }),
+    3,
+    AFTER
+  );
+  expect(store[key]).toEqual(previous);
+  expect(mockSave).toHaveBeenCalledTimes(1);
+  expect(mockDelete).not.toHaveBeenCalled();
+});

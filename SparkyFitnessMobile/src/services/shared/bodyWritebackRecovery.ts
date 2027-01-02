@@ -54,7 +54,8 @@ export async function beginBodyExport(
   }: Pick<PreferenceFunctions, 'loadHealthPreference' | 'saveHealthPreference'>,
   preferenceKey: string | undefined,
   signatureKey: string,
-  firstReading: boolean
+  firstReading: boolean,
+  pendingSignature = ''
 ): Promise<boolean> {
   if (preferenceKey) {
     let enabled: boolean | null;
@@ -65,15 +66,39 @@ export async function beginBodyExport(
       );
     } catch (error) {
       if (firstReading && account.current())
-        await saveHealthPreference(signatureKey, '');
+        await saveHealthPreference(signatureKey, pendingSignature);
       throw error;
     }
     if (enabled !== true) return false;
   }
   // Invalidate the previous signature before touching any native records.
   account.check();
-  await saveHealthPreference(signatureKey, '');
+  await saveHealthPreference(signatureKey, pendingSignature);
   return true;
+}
+
+// A future instant can belong to yesterday after travelling. Keep the
+// existing signature so reverting this correction cancels the retry. No
+// native records are changed until the timestamp is due.
+export async function deferBodyReading(
+  account: WritebackAccount,
+  prefs: Pick<
+    PreferenceFunctions,
+    'loadHealthPreference' | 'saveHealthPreference'
+  >,
+  preferenceKey: string | undefined,
+  key: string
+) {
+  const previous = await prefs.loadHealthPreference<string>(key);
+  if (previous === '' || previous?.startsWith(DEFERRED_BODY_PREFIX)) return;
+  await beginBodyExport(
+    account,
+    prefs,
+    preferenceKey,
+    key,
+    previous === null || previous === 'none',
+    previous ? DEFERRED_BODY_PREFIX + previous : ''
+  );
 }
 
 function needsRetry(raw: string | null): boolean {

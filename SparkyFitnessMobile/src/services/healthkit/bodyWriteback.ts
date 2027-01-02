@@ -1,4 +1,8 @@
-import { beginBodyExport } from '../shared/bodyWritebackRecovery';
+import {
+  DEFERRED_BODY_PREFIX,
+  beginBodyExport,
+  deferBodyReading,
+} from '../shared/bodyWritebackRecovery';
 import { replaceSamples } from './trackedSamples';
 import { hasLegacyExports } from '../shared/writebackTracking';
 import type { WritebackAccount } from '../shared/writebackAccount';
@@ -14,6 +18,7 @@ import {
 } from './preferences';
 import {
   BODY_WRITEBACK_METADATA_KEY,
+  bodyMeasuredAt,
   bodyRecordTime,
   bodySignatureKey,
   bodySlotEmpty,
@@ -27,7 +32,7 @@ import type { CheckInMeasurementRange } from '../../types/measurements';
 import { isOwnWrittenBodySample } from './dataTransformation';
 
 // Body measurement write-back (#2465) to Apple Health: one quantity sample per
-// metric per day at 12:00 local time, replaced when the day's value changes
+// metric per day at its measured time or local noon, replaced on edits
 // (delete the UUIDs saved last time, then save, as water does). Each sample
 // carries BODY_WRITEBACK_METADATA_KEY so the read side skips it. Units: kg and
 // cm as stored; body fat is a 0 to 1 fraction in HealthKit's '%' unit.
@@ -82,19 +87,32 @@ export const bodyQuantityFor = (
 /** Values other apps saved on the day, in the units bodyValueForDay uses. */
 const otherAppValues = async (
   metric: HealthKitBodyMetricId,
-  date: string
+  date: string,
+  time: Date
 ): Promise<number[]> => {
   const { start, end } = localDayBounds(date);
   const { unit } = bodyQuantityFor(metric, 0);
+  // A change of zone can put the exact measurement outside this local day.
+  const outsideDay = time < start || time > end;
   const samples = await queryQuantitySamples(IDENTIFIER[metric], {
     ascending: false,
     limit: 0,
     unit,
-    filter: { date: { startDate: start, endDate: end } },
+    filter: {
+      date: {
+        startDate: time < start ? new Date(time.getTime() - 1) : start,
+        endDate: time > end ? new Date(time.getTime() + 1) : end,
+      },
+    },
   });
   if (!Array.isArray(samples)) return [];
   return samples
-    .filter((s) => !isOwnWrittenBodySample(s))
+    .filter((s) => {
+      if (isOwnWrittenBodySample(s)) return false;
+      if (!outsideDay) return true;
+      const at = new Date(s.startDate);
+      return (at >= start && at <= end) || at.getTime() === time.getTime();
+    })
     .map((s) =>
       metric === 'bodyFat' ? s.quantity * PERCENT_PER_FRACTION : s.quantity
     );
@@ -118,8 +136,8 @@ export const bodyUuidsKeyPrefixFor = (identifier: string): string | null => {
 };
 
 /**
- * Write one body metric for one day. Skips an unchanged day, waits for noon on
- * today, saves nothing when another app already has the same value (HealthKit
+ * Write one body metric for one day. Skips an unchanged day, defers future times,
+ * saves nothing when another app already has the same value (HealthKit
  * hides whether read access was given, so a denied read just finds nothing and
  * the value is saved), and deletes what it saved before when the value changed or
  * was cleared. A failed delete keeps those UUIDs and the old signature, so the
@@ -141,24 +159,37 @@ export const writeBodyMetricForDate = async (
   // A partial or invalid response must neither delete a previously exported
   // measurement nor establish a baseline for a future first arrival.
   if (value === null && !bodySlotEmpty(metric, row)) return;
-  const time = value === null ? null : bodyRecordTime(date, now);
+  const key = account.key(bodySignatureKey(metric, date));
+  const measuredAt = bodyMeasuredAt(metric, row);
+  const time = value === null ? null : bodyRecordTime(date, now, measuredAt);
   if (value !== null && time === null) {
-    addLog(`${label}: deferred until noon`, 'DEBUG');
+    if (measuredAt)
+      await deferBodyReading(
+        account,
+        { loadHealthPreference, saveHealthPreference },
+        preferenceKey,
+        key
+      );
+    addLog(`${label}: deferred until the record time`, 'DEBUG');
     return;
   }
 
   const signature = bodyWriteSignature(value, time);
-  const key = account.key(bodySignatureKey(metric, date));
   const stored = await loadHealthPreference<string>(key);
-  if (signature === stored) {
+  if (signature === stored || stored === DEFERRED_BODY_PREFIX + signature) {
+    if (signature !== stored) await saveHealthPreference(key, signature);
     addLog(`${label}: unchanged — skipped`, 'DEBUG');
     return;
   }
   let save = value !== null && time !== null;
-  if (save && value !== null) {
+  if (save && value !== null && time !== null) {
     try {
       if (
-        matchesOtherAppValue(metric, value, await otherAppValues(metric, date))
+        matchesOtherAppValue(
+          metric,
+          value,
+          await otherAppValues(metric, date, time)
+        )
       ) {
         addLog(`${label}: another app has the same value — skipped`, 'INFO');
         save = false;
