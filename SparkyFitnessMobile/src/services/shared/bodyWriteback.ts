@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import type { CheckInMeasurementRange } from '../../types/measurements';
 
 // Body measurement write-back (#2465): the daily check-in's body values, written
@@ -103,15 +104,32 @@ export const bodyValueForDay = (
   }
 };
 
-/**
- * 12:00 local time on the day, which is when the record is written: the check-in
- * keeps no time. Null while that is still in the future, so today's value waits
- * for the first sync after noon (the rule water from food already follows).
- */
+const measurementInstant = z.iso.datetime({ offset: true });
+
+/** A timestamp on a different diary day cannot be safely reconciled.
+ * Allow the full range of native UTC offsets (up to 18 hours). */
+export const bodyMeasuredAt = (
+  metric: BodyWritebackMetricId,
+  row: CheckInMeasurementRange | undefined
+): Date | undefined => {
+  const at = row?.measured_at?.[bodyFields[metric]];
+  if (!row || !at || !measurementInstant.safeParse(at).success) return;
+  const instant = new Date(at);
+  const hours =
+    (instant.getTime() -
+      Date.parse(row.entry_date.slice(0, 10) + 'T00:00:00Z')) /
+    3600000;
+  return hours >= -18 && hours < 24 + 18 ? instant : undefined;
+};
+
+/** Date-only entries and VO2 estimates keep local noon. Never move a
+ * future measurement back to noon just to make it eligible for export. */
 export const bodyRecordTime = (
   date: string,
-  now: Date = new Date()
+  now: Date = new Date(),
+  measuredAt?: Date
 ): Date | null => {
+  if (measuredAt) return measuredAt <= now ? measuredAt : null;
   const [y, m, d] = date.split('-').map(Number);
   const noon = new Date(y, m - 1, d, 12, 0, 0, 0);
   return noon.getTime() < now.getTime() ? noon : null;

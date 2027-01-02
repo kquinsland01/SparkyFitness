@@ -638,3 +638,116 @@ it.each([undefined, -1, Number.NaN])(
     expect(saveHealthPreference).not.toHaveBeenCalled();
   }
 );
+
+describe('measurement instants', () => {
+  it('writes before noon, skips retries and replaces a corrected time', async () => {
+    const early = new Date(2026, 5, 1, 7);
+    const now = new Date(2026, 5, 1, 8);
+    const send = (date: Date, version: number) =>
+      writeBodyMetricForDate(
+        account,
+        'weight',
+        DATE,
+        row({ weight: 80, measured_at: { weight: date.toISOString() } }),
+        version,
+        true,
+        now
+      );
+    await send(early, 1);
+    await send(early, 2);
+    expect(mockInsert).toHaveBeenCalledTimes(1);
+    expect(mockInsert.mock.calls[0][0][0].time).toBe(early.toISOString());
+    const corrected = new Date(2026, 5, 1, 6);
+    await send(corrected, 3);
+    expect(mockDelete).toHaveBeenCalledWith(
+      'Weight',
+      [],
+      [`sparky-body-weight-${DATE}-1`]
+    );
+    expect(mockInsert.mock.calls[1][0][0].time).toBe(corrected.toISOString());
+  });
+  it('uses the water time independently and defers future readings', async () => {
+    const fields = row({
+      weight: 80,
+      body_water_percentage: 50,
+      body_water_mass_kg: 40,
+      measured_at: {
+        weight: DATE + 'T07:00:00Z',
+        body_water_percentage: DATE + 'T18:00:00+01:00',
+      },
+    });
+    await writeBodyMetricForDate(
+      account,
+      'bodyWaterMass',
+      DATE,
+      fields,
+      1,
+      true,
+      new Date(DATE + 'T16:00:00Z')
+    );
+    expect(mockInsert).not.toHaveBeenCalled();
+    await writeBodyMetricForDate(
+      account,
+      'bodyWaterMass',
+      DATE,
+      fields,
+      2,
+      true,
+      AFTER
+    );
+    expect(mockInsert.mock.calls[0][0][0].time).toBe(DATE + 'T17:00:00.000Z');
+  });
+});
+
+it.each([false, true])(
+  'only matches a different recorded day by an actual instant (timed %s)',
+  async (timed) => {
+    const offset = NOON.getTime() >= Date.parse(DATE + 'T10:00:00Z') ? 14 : -12;
+    const time = NOON.toISOString();
+    mockRead.mockResolvedValue({
+      records: [
+        {
+          time,
+          zoneOffset: { totalSeconds: offset * 3600 },
+          weight: { inKilograms: 80 },
+        },
+      ],
+    });
+    await writeBodyMetricForDate(
+      account,
+      'weight',
+      DATE,
+      row({ weight: 80, measured_at: timed ? { weight: time } : null }),
+      1,
+      true,
+      AFTER
+    );
+    expect(mockInsert).toHaveBeenCalledTimes(timed ? 0 : 1);
+  }
+);
+
+it('reserves a first future reading only while consent is active', async () => {
+  const key = 'writebackBodyWeightSig:' + DATE;
+  const future = row({
+    weight: 82,
+    measured_at: { weight: DATE + 'T21:00:00Z' },
+  });
+  const run = () =>
+    writeBodyMetricForDate(
+      account,
+      'weight',
+      DATE,
+      future,
+      1,
+      true,
+      new Date(DATE + 'T20:59:00Z'),
+      'enabled'
+    );
+  store.enabled = false;
+  await run();
+  expect(store[key]).toBeUndefined();
+  store.enabled = true;
+  await run();
+  expect(store[key]).toBe('');
+  expect(mockInsert).not.toHaveBeenCalled();
+});

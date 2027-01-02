@@ -1875,3 +1875,20 @@ describe('Toothbrushing records', () => {
     }
   });
 });
+
+test.each([
+  ['Height', { height: { inMeters: 1.8 } }],
+  ['BodyFat', { percentage: { inPercent: 20 } }],
+] as const)(
+  'retains the %s instant independently of weight',
+  (recordType, fields) => {
+    const time = new Date('2026-06-01T19:00:00Z');
+    expect(
+      transformHealthRecords([{ ...fields, time }], {
+        recordType,
+        unit: '',
+        type: 'test',
+      })[0]
+    ).toMatchObject({ timestamp: time.toISOString() });
+  }
+);

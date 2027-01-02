@@ -1,6 +1,7 @@
 import {
   DEFERRED_BODY_PREFIX,
   beginBodyExport,
+  deferBodyReading,
 } from '../shared/bodyWritebackRecovery';
 import { trackedInsert } from './trackedInsert';
 import { hasLegacyExports } from '../shared/writebackTracking';
@@ -21,6 +22,7 @@ import {
 import { bodyReadingTime, isOwnWrittenBodyRecord } from './dataTransformation';
 import {
   BODY_CLIENT_RECORD_PREFIX,
+  bodyMeasuredAt,
   bodyRecordTime,
   bodySignatureKey,
   bodySlotEmpty,
@@ -32,7 +34,7 @@ import {
 import type { CheckInMeasurementRange } from '../../types/measurements';
 
 // Body measurement write-back (#2465) to Health Connect: one instantaneous record
-// per metric per day at 12:00 local time, replaced when the day's value changes
+// per metric per day at its measured time or local noon, replaced on edits
 // (delete the ids written last time, insert a fresh id, as nutrition does).
 // Units are the store's own: Mass in kilograms, Height in meters (Health Connect
 // has no centimeters), BodyFat as a 0 to 100 percentage.
@@ -160,7 +162,8 @@ const OFFSET_MARGIN = 18 * 3_600_000;
 const otherAppValues = async (
   metric: HealthConnectBodyMetricId,
   date: string,
-  start: number
+  start: number,
+  measuredAt?: Date
 ): Promise<number[]> => {
   const startTime = new Date(start).toISOString();
   const endTime = new Date(start + DAY_MS + 2 * OFFSET_MARGIN).toISOString();
@@ -176,7 +179,13 @@ const otherAppValues = async (
       pageToken,
     });
     for (const rec of page.records as unknown as Record<string, unknown>[]) {
-      if (isOwnWrittenBodyRecord(rec) || bodyReadingTime(rec)?.date !== date)
+      const reading = bodyReadingTime(rec);
+      if (
+        isOwnWrittenBodyRecord(rec) ||
+        !reading ||
+        (reading.date !== date &&
+          Date.parse(reading.timestamp) !== measuredAt?.getTime())
+      )
         continue;
       const value = bodyValueFromRecord(metric, rec);
       if (value !== null) values.push(value);
@@ -204,8 +213,8 @@ export const bodyIdsKeyPrefixFor = (recordType: string): string | null => {
 };
 
 /**
- * Write one body metric for one day. Skips an unchanged day, waits for noon on
- * today, writes nothing when another app already recorded the same value (only
+ * Write one body metric for one day. Skips an unchanged day, defers future times,
+ * writes nothing when another app already recorded the same value (only
  * checked with read access, `canReadOthers`), and removes what it wrote before
  * when the value changed or was cleared. Errors propagate so the caller can stop
  * on a quota error.
@@ -228,14 +237,22 @@ export const writeBodyMetricForDate = async (
   // A partial or invalid response must neither delete a previously exported
   // measurement nor establish a baseline for a future first arrival.
   if (value === null && !bodySlotEmpty(metric, row)) return;
-  const time = value === null ? null : bodyRecordTime(date, now);
+  const key = account.key(bodySignatureKey(metric, date));
+  const measuredAt = bodyMeasuredAt(metric, row);
+  const time = value === null ? null : bodyRecordTime(date, now, measuredAt);
   if (value !== null && time === null) {
-    addLog(`${label}: deferred until noon`, 'DEBUG');
+    if (measuredAt)
+      await deferBodyReading(
+        account,
+        { loadHealthPreference, saveHealthPreference },
+        preferenceKey,
+        key
+      );
+    addLog(`${label}: deferred until the record time`, 'DEBUG');
     return;
   }
 
   const signature = bodyWriteSignature(value, time);
-  const key = account.key(bodySignatureKey(metric, date));
   const stored = await loadHealthPreference<string>(key);
   const completed = stored?.startsWith(DEFERRED_BODY_PREFIX)
     ? stored.slice(DEFERRED_BODY_PREFIX.length)
@@ -270,7 +287,7 @@ export const writeBodyMetricForDate = async (
     if (canReadOthers) {
       const values = await readForDuplicateCheck(
         RECORD_TYPE[metric],
-        () => otherAppValues(metric, date, start),
+        () => otherAppValues(metric, date, start, measuredAt),
         requiresHistory
       ).catch(async (error: unknown) => {
         // A first reading may leave the rolling window tomorrow. The planner
