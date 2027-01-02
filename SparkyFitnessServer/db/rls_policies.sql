@@ -32,6 +32,7 @@ BEGIN
     'lab_marker_aliases',
     'lab_marker_names',
     'lab_results',
+    'lab_csv_marker_mappings',
     'lab_result_ranges',
     'lab_reports',
     'immunizations',
@@ -1194,6 +1195,7 @@ SELECT create_checkin_policy('lab_markers');
 SELECT create_checkin_policy('lab_marker_aliases');
 SELECT create_checkin_policy('lab_marker_names');
 SELECT create_checkin_policy('lab_results');
+SELECT create_checkin_policy('lab_csv_marker_mappings');
 SELECT create_checkin_policy('lab_result_ranges');
 SELECT create_checkin_policy('lab_reports');
 -- Immunization records (#2765) are check-in data like lab results.

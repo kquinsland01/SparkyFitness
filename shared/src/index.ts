@@ -386,6 +386,7 @@ export * from './schemas/database/LabMarkerNames.zod.ts';
 export * from './schemas/database/LabMarkers.zod.ts';
 export * from './schemas/database/LabReports.zod.ts';
 export * from './schemas/database/LabResults.zod.ts';
+export * from './schemas/database/LabCsvMarkerMappings.zod.ts';
 export * from './schemas/database/LabResultRanges.zod.ts';
 export * from './utils/labRanges.ts';
 export * from './schemas/database/Immunizations.zod.ts';

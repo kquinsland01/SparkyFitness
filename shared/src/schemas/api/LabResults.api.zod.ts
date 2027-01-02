@@ -120,15 +120,16 @@ const markerIssue = {
   path: ['marker_key'],
 };
 
-// Only grouped reports write ranges. Reject these keys on older endpoints
-// instead of silently discarding a correction or an original snapshot.
-const noRangeWrites = {
+// Only grouped reports write ranges and only reviewed CSV rows can change
+// mappings. Reject these fields on older endpoints instead of discarding them.
+const noReportOnlyWrites = {
+  mapping: z.never().optional(),
   ranges: z.never().optional(),
   original_ranges: z.never().optional(),
 };
 
 export const createLabResultBodySchema = resultFields
-  .extend(noRangeWrites)
+  .extend(noReportOnlyWrites)
   .refine(hasOneMarker, markerIssue)
   .refine((body) => body.value_numeric != null || body.value_text != null, {
     message: 'Provide value_numeric or value_text',
@@ -203,11 +204,12 @@ const reportRevision = z.number().int().positive();
 /**
  * A result's values, and optionally the marker it belongs to: send
  * `marker_key` or `custom_marker_id` (not both) to move one misfiled result to
- * another marker. The result keeps its own unit and range.
+ * another marker. The unit and reference interval stay with the result.
+ * Incompatible report ranges are cleared.
  */
 export const updateLabResultBodySchema = z
   .object({
-    ...noRangeWrites,
+    ...noReportOnlyWrites,
     /** When editing a linked result, reject a stale report snapshot. */
     report_revision: reportRevision.optional(),
     marker_key: z
@@ -287,7 +289,7 @@ export type LabResultListQuery = z.infer<typeof labResultListQuerySchema>;
 
 const importResultSchema = z
   .object({
-    ...noRangeWrites,
+    ...noReportOnlyWrites,
     /** A built-in marker, or... */
     marker_key: z
       .string()
@@ -324,7 +326,7 @@ const importResultSchema = z
 
 /** POST /api/v2/lab-results/imports: the reviewed results of one lab report. */
 export const importLabReportBodySchema = z.object({
-  ...noRangeWrites,
+  ...noReportOnlyWrites,
   /**
    * A key the client makes once per reviewed report and sends again when it
    * retries the same save. A key already used by this user returns the report
@@ -421,6 +423,55 @@ export const updateLabReportBodySchema = z
     { path: ['results'], message: 'A saved result may appear only once' }
   );
 export type UpdateLabReportBody = z.infer<typeof updateLabReportBodySchema>;
+
+/** Keep punctuation and qualifiers. Only normalize whitespace, case and Unicode composition. */
+export function labAliasKey(name: string) {
+  return name
+    .normalize('NFC')
+    .trim()
+    .toLowerCase()
+    .normalize('NFC')
+    .replace(/\s+/gu, ' ');
+}
+const aliasSource = z
+  .string()
+  .trim()
+  .min(1)
+  .max(200)
+  .refine((name) => !name.includes('\u0000') && !/[\uD800-\uDFFF]/u.test(name));
+export const labAliasLookupSchema = z.strictObject({
+  names: z.array(aliasSource).min(1).max(200),
+});
+export const labAliasSchema = z
+  .object({
+    normalized_name: z.string(),
+    source_name: z.string(),
+    marker_key: z.string().nullable(),
+    custom_marker_id: z.string().uuid().nullable(),
+  })
+  .refine(
+    (alias) => (alias.marker_key === null) !== (alias.custom_marker_id === null)
+  );
+export type LabAlias = z.infer<typeof labAliasSchema>;
+
+export const createLabCsvReportBodySchema = createLabReportBodySchema.extend({
+  results: z
+    .array(
+      groupedLabResultSchema.safeExtend({
+        mapping: z
+          .strictObject({
+            source_name: aliasSource,
+            action: z.enum(['remember', 'forget']),
+          })
+          .optional(),
+      })
+    )
+    .min(1)
+    .max(200),
+});
+export type CreateLabCsvReportBody = z.infer<
+  typeof createLabCsvReportBodySchema
+>;
 const builtInMarkerKeySchema = z
   .string()
   .refine((key) => BUILT_IN_MARKER_KEYS.has(key), 'unknown marker_key');

@@ -10,6 +10,10 @@ import {
 } from '../utils/errors.js';
 import errorHandler from '../middleware/errorHandler.js';
 import labResultRoutes from '../routes/v2/labResultRoutes.js';
+import { lookupLabAliases } from '../models/labAliasRepository.js';
+vi.mock('../models/labAliasRepository.js', () => ({
+  lookupLabAliases: vi.fn(),
+}));
 import * as reports from '../models/labReportRepository.js';
 import * as labRepo from '../models/labResultRepository.js';
 
@@ -24,6 +28,7 @@ vi.mock('../models/labResultRepository.js', () => ({
   listLabMarkers: vi.fn(),
   createLabMarker: vi.fn(),
   createLabReport: vi.fn(),
+  createLabCsvReport: vi.fn(),
   updateLabMarker: vi.fn(),
   deleteLabMarker: vi.fn(),
   listLabResults: vi.fn(),
@@ -366,7 +371,7 @@ describe('Lab result routes (v2)', () => {
     });
   });
 
-  it.each(['ranges', 'original_ranges'])(
+  it.each(['ranges', 'original_ranges', 'mapping'])(
     'rejects unsupported %s writes before changing results',
     async (field) => {
       const result = {
@@ -647,6 +652,65 @@ describe('POST /api/v2/lab-results/reports', () => {
     collected_time: '08:30',
     results: [{ marker_key: 'hdl', value_numeric: 62, unit: 'mg/dL' }],
   };
+
+  it('validates alias lookup and scopes it to the acting user', async () => {
+    const lookup = '/api/v2/lab-results/marker-aliases/lookup';
+    for (const names of [
+      [],
+      [' '],
+      ['\ud800'],
+      ['\u0000'],
+      Array(201).fill('X'),
+    ])
+      await request(app).post(lookup).send({ names }).expect(400);
+    vi.mocked(lookupLabAliases).mockResolvedValueOnce([]);
+    await request(app)
+      .post(lookup)
+      .send({ names: [' X '] })
+      .expect(200, []);
+    expect(lookupLabAliases).toHaveBeenCalledWith(
+      'test-user-id',
+      ['X'],
+      'test-user-id'
+    );
+  });
+  it('only allows mapping changes through the validated CSV route', async () => {
+    const csv = {
+      ...body,
+      results: [
+        {
+          ...body.results[0],
+          mapping: { source_name: 'X', action: 'remember' },
+        },
+      ],
+    };
+    await request(app).post(path).send(csv).expect(400);
+    await request(app)
+      .post(path + '/csv')
+      .send({ ...csv, origin: 'manual' })
+      .expect(400);
+    vi.mocked(labRepo.createLabCsvReport).mockResolvedValueOnce({
+      report: {
+        id: uuidv4(),
+        user_id: 'test-user-id',
+        lab_name: null,
+        collected_on: body.entry_date,
+        created_at: result.created_at,
+        origin: 'csv',
+      },
+      results: [result],
+      replayed: false,
+    });
+    await request(app)
+      .post(path + '/csv')
+      .send(csv)
+      .expect(201);
+    expect(labRepo.createLabCsvReport).toHaveBeenCalledWith(
+      'test-user-id',
+      csv,
+      'test-user-id'
+    );
+  });
   it.each([false, true])(
     'returns the saved group on replay=%s',
     async (replayed) => {

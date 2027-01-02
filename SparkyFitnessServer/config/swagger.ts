@@ -15,6 +15,9 @@ import {
   MAX_CALORIE_SAFETY_FLOOR,
   MIN_CALORIE_SAFETY_FLOOR,
   NUTRI_SCORE_CATEGORIES,
+  createLabCsvReportBodySchema,
+  labAliasLookupSchema,
+  labAliasSchema,
   labRangeSnapshotSchema,
   labReportSummarySchema,
   updateLabReportBodySchema,
@@ -35,6 +38,37 @@ import {
   foodSourceSyncJobResponseSchema,
   MAX_GOAL_MODE_WEEKLY_CHANGE_KG,
 } from '@workspace/shared';
+
+const labRowRequirements = [
+  {
+    oneOf: [
+      {
+        required: ['marker_key'],
+        properties: { marker_key: { type: 'string' } },
+      },
+      {
+        required: ['custom_marker_id'],
+        properties: { custom_marker_id: { type: 'string' } },
+      },
+      {
+        required: ['custom_marker_name'],
+        properties: { custom_marker_name: { type: 'string' } },
+      },
+    ],
+  },
+  {
+    oneOf: [
+      {
+        required: ['value_numeric'],
+        properties: { value_numeric: { type: 'number' } },
+      },
+      {
+        required: ['value_text'],
+        properties: { value_text: { type: 'string' } },
+      },
+    ],
+  },
+];
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const swaggerScanPaths = [
@@ -348,6 +382,29 @@ const options = {
           target: 'openapi-3.0',
           io: 'output',
         }),
+        CreateLabCsvReport: z.toJSONSchema(createLabCsvReportBodySchema, {
+          target: 'openapi-3.0',
+          io: 'input',
+          override: ({ zodSchema, jsonSchema }) => {
+            if (
+              zodSchema === createLabCsvReportBodySchema.shape.results.element
+            ) {
+              Object.assign(jsonSchema, {
+                allOf: labRowRequirements,
+                description:
+                  'Supply a single marker and a single value. Ranges require numeric values in the same unit. Confirm at most one target per source name.',
+              });
+            }
+          },
+        }),
+        LabAliasLookup: z.toJSONSchema(labAliasLookupSchema, {
+          target: 'openapi-3.0',
+          io: 'input',
+        }),
+        LabAlias: z.toJSONSchema(labAliasSchema, {
+          target: 'openapi-3.0',
+          io: 'output',
+        }),
         NullableLabRangeSnapshot: {
           ...z.toJSONSchema(labRangeSnapshotSchema, {
             target: 'openapi-3.0',
@@ -590,36 +647,7 @@ const options = {
                 additionalProperties: false,
                 description:
                   'Provide one marker identifier or custom name and one numeric or text value.',
-                allOf: [
-                  {
-                    oneOf: [
-                      {
-                        required: ['marker_key'],
-                        properties: { marker_key: { type: 'string' } },
-                      },
-                      {
-                        required: ['custom_marker_id'],
-                        properties: { custom_marker_id: { type: 'string' } },
-                      },
-                      {
-                        required: ['custom_marker_name'],
-                        properties: { custom_marker_name: { type: 'string' } },
-                      },
-                    ],
-                  },
-                  {
-                    oneOf: [
-                      {
-                        required: ['value_numeric'],
-                        properties: { value_numeric: { type: 'number' } },
-                      },
-                      {
-                        required: ['value_text'],
-                        properties: { value_text: { type: 'string' } },
-                      },
-                    ],
-                  },
-                ],
+                allOf: labRowRequirements,
                 properties: {
                   marker_key: { type: 'string', nullable: true },
                   ranges: {
