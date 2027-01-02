@@ -378,7 +378,124 @@ describe('writeBodyMetricForDate', () => {
     expect(mockInsert).toHaveBeenCalledTimes(1);
   });
 
-  it('does not count its own records as another app', async () => {
+  it('skips a retained weight after local storage loss without claiming it', async () => {
+    const retained = {
+      time: NOON.toISOString(),
+      weight: { inKilograms: 82.47 },
+      metadata: { clientRecordId: `sparky-body-weight-${DATE}-1` },
+    };
+    mockRead
+      .mockResolvedValueOnce({ records: [], pageToken: 'next' })
+      .mockResolvedValue({ records: [retained] });
+    const write = (weight: number | null, version: number) =>
+      writeBodyMetricForDate(
+        account,
+        'weight',
+        DATE,
+        row({ weight }),
+        version,
+        true,
+        AFTER
+      );
+
+    await write(82.47, 2);
+    await write(82.47, 3);
+    expect(mockRead).toHaveBeenCalledTimes(2);
+    expect(mockInsert).not.toHaveBeenCalled();
+    expect(store[`writebackBodyWeightIds:${DATE}`]).toEqual([]);
+
+    // A subsequent edit or clear must never delete another profile's weight.
+    await write(82.48, 4);
+    expect(mockInsert).toHaveBeenCalledTimes(1);
+    await write(null, 5);
+    expect(mockDelete).toHaveBeenCalledTimes(1);
+    expect(mockDelete).toHaveBeenCalledWith(
+      'Weight',
+      [],
+      [`sparky-body-weight-${DATE}-4`]
+    );
+  });
+
+  it.each(['weight-2026-05-31-1', `weight-${DATE}-bad`, `bodyFat-${DATE}-1`])(
+    'does not suppress a weight for a different or malformed Sparky ID (%s)',
+    async (suffix) => {
+      mockRead.mockResolvedValue({
+        records: [
+          {
+            time: NOON.toISOString(),
+            weight: { inKilograms: 80 },
+            metadata: { clientRecordId: `sparky-body-${suffix}` },
+          },
+        ],
+      });
+      await writeBodyMetricForDate(
+        account,
+        'weight',
+        DATE,
+        row({ weight: 80 }),
+        1,
+        true,
+        AFTER
+      );
+      expect(mockInsert).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('matches a retained timed weight only at the same instant', async () => {
+    const retained = {
+      time: NOON.toISOString(),
+      weight: { inKilograms: 80 },
+      metadata: { clientRecordId: `sparky-body-weight-${DATE}-1` },
+    };
+    mockRead.mockResolvedValue({ records: [retained] });
+    const send = (time: Date, version: number) =>
+      writeBodyMetricForDate(
+        account,
+        'weight',
+        DATE,
+        row({ weight: 80, measured_at: { weight: time.toISOString() } }),
+        version,
+        true,
+        AFTER
+      );
+
+    await send(NOON, 2);
+    expect(mockInsert).not.toHaveBeenCalled();
+    const corrected = new Date(2026, 5, 1, 7);
+    await send(corrected, 3);
+    expect(mockInsert).toHaveBeenCalledWith([
+      expect.objectContaining({ time: corrected.toISOString() }),
+    ]);
+    expect(mockDelete).not.toHaveBeenCalled();
+  });
+
+  it.each([null, 81])(
+    'keeps a retry if reading IDs fails when changing weight to %s',
+    async (weight) => {
+      const sig = `writebackBodyWeightSig:${DATE}`;
+      store[sig] = 'previous';
+      (loadHealthPreference as jest.Mock)
+        .mockResolvedValueOnce('previous')
+        .mockRejectedValueOnce(new Error('IDs unavailable'));
+      await expect(
+        writeBodyMetricForDate(
+          account,
+          'weight',
+          DATE,
+          row({ weight }),
+          1,
+          true,
+          AFTER
+        )
+      ).rejects.toThrow('IDs unavailable');
+      expect(store[sig]).toBe('');
+      expect(mockDelete).not.toHaveBeenCalled();
+      expect(mockInsert).not.toHaveBeenCalled();
+    }
+  );
+
+  it('replaces a tracked record even when the same weight is already present', async () => {
+    store[`writebackBodyWeightIds:${DATE}`] = [`sparky-body-weight-${DATE}-0`];
     mockRead.mockResolvedValue({
       records: [
         {
