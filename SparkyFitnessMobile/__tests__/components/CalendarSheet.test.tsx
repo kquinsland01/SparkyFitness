@@ -25,6 +25,8 @@ interface MockPickerProps {
  * way to apply a new `initialView`.
  */
 const pickerProps: {
+  date?: unknown;
+  styles?: { today: { borderWidth: number } };
   month?: number;
   year?: number;
   onMonthChange?: (month: number) => void;
@@ -100,6 +102,8 @@ jest.mock('react-native-ui-datepicker', () => {
     mockMountedInitialView = initialView;
   };
   propsRecorder = (props: MockPickerProps) => {
+    pickerProps.date = props.date;
+    pickerProps.styles = props.styles as typeof pickerProps.styles;
     pickerProps.month = props.month;
     pickerProps.year = props.year;
     pickerProps.onMonthChange = props.onMonthChange;
@@ -147,7 +151,50 @@ jest.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
+// Simulate a change to the local midnight represented by the same day string.
+// Changing the Expo calendar mock alone does not change Node's local Date.
+let mockZone = '';
+jest.mock('../../src/hooks/useDeviceClock', () => ({
+  useDeviceTimezone: () => mockZone,
+}));
+jest.mock('@workspace/shared', () => {
+  const shared = jest.requireActual('@workspace/shared');
+  return {
+    ...shared,
+    dayToPickerDate: (day: string) =>
+      mockZone
+        ? new Date(shared.localDateTimeToUtc(day + 'T00:00', mockZone))
+        : shared.dayToPickerDate(day),
+  };
+});
+
 describe('CalendarSheet', () => {
+  it('rebuilds the selected day after travel while the calendar stays open', () => {
+    const props = { selectedDate: '2026-12-31', onSelectDate: jest.fn() };
+    try {
+      mockZone = 'America/New_York';
+      const screen = render(<CalendarSheet {...props} />);
+      expect(pickerProps.date).toEqual(new Date('2026-12-31T05:00:00Z'));
+      mockZone = 'America/Los_Angeles';
+      screen.rerender(<CalendarSheet {...props} hideToday />);
+      expect(pickerProps.date).toEqual(new Date('2026-12-31T08:00:00Z'));
+      expect(props.onSelectDate).not.toHaveBeenCalled();
+    } finally {
+      mockZone = '';
+    }
+  });
+
+  it('can hide the device today outline without changing the selection', () => {
+    const props = { selectedDate: '2026-12-30', onSelectDate: jest.fn() };
+    const screen = render(<CalendarSheet {...props} />);
+    expect(pickerProps.styles?.today.borderWidth).toBe(1);
+    screen.rerender(<CalendarSheet {...props} hideToday />);
+    expect(pickerProps.styles?.today.borderWidth).toBe(0);
+    screen.rerender(<CalendarSheet {...props} hideToday={false} />);
+    expect(pickerProps.styles?.today.borderWidth).toBe(1);
+    expect(props.onSelectDate).not.toHaveBeenCalled();
+  });
+
   it('takes Android Back while open, so the screen under it stays', () => {
     render(
       <CalendarSheet selectedDate="2026-03-15" onSelectDate={jest.fn()} />

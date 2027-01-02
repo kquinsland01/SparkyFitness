@@ -19,6 +19,7 @@ import { FooterSaveBar } from '../components/FormScreenChrome';
 import TimeSheet, { type TimeSheetRef } from '../components/TimeSheet';
 import { useNativeIOSHeadersActive } from '../services/nativeTabBarPreference';
 import { useScreenHeader } from '../hooks/useScreenHeader';
+import { useNowMs, useToday } from '../hooks/useDeviceClock';
 import { useMobileFeatures } from '../hooks/useMobileFeatures';
 import { usePreferences } from '../hooks/usePreferences';
 import { formatTimeLabel } from '../utils/entryTimeDisplay';
@@ -26,12 +27,7 @@ import {
   useCreateBloodPressure,
   useUpdateBloodPressure,
 } from '../hooks/useBloodPressure';
-import {
-  formatDateLabel,
-  getDateRelationToToday,
-  getDeviceTimezone,
-  getTodayDate,
-} from '../utils/dateUtils';
+import { formatDateLabel, getDeviceTimezone } from '../utils/dateUtils';
 import { ApiError } from '../services/api/errors';
 import {
   bloodPressureArmLabel,
@@ -74,6 +70,9 @@ const BloodPressureAddScreen: React.FC<Props> = ({ navigation, route }) => {
   // use it, so a zone change while the screen is open cannot move a reading the person
   // only added a note to.
   const [timezone] = useState(getDeviceTimezone);
+  const now = useNowMs();
+  const deviceToday = useToday();
+  const today = instantToDay(now, timezone);
   const originalDate = editing ? instantToDay(editing.at, timezone) : null;
   const clock = (at: number | Date): string => {
     const { hour, minute } = instantHourMinute(at, timezone);
@@ -101,9 +100,9 @@ const BloodPressureAddScreen: React.FC<Props> = ({ navigation, route }) => {
     originalPosition
   );
   const [note, setNote] = useState(editing?.note ?? '');
-  const [date, setDate] = useState(originalDate ?? getTodayDate());
+  const [date, setDate] = useState(originalDate ?? today);
   // The time of the reading: now for a new one, its own time when editing.
-  const [time, setTime] = useState(originalTime ?? clock(new Date()));
+  const [time, setTime] = useState(originalTime ?? clock(now));
 
   const systolic = parseWhole(systolicText);
   const diastolic = parseWhole(diastolicText);
@@ -118,9 +117,9 @@ const BloodPressureAddScreen: React.FC<Props> = ({ navigation, route }) => {
     diastolic >= 10 &&
     diastolic <= 200 &&
     systolic > diastolic;
-  const dateValid = getDateRelationToToday(date) !== 'future';
+  const dateValid = date <= today;
   const takenAt = localDateTimeToUtc(`${date}T${time}`, timezone);
-  const timeValid = !isBloodPressureInFuture(takenAt);
+  const timeValid = !isBloodPressureInFuture(takenAt, new Date(now));
   const saving = create.isPending || update.isPending;
   const canSave = editingSynced
     ? pulseValid && !saving
@@ -370,7 +369,7 @@ const BloodPressureAddScreen: React.FC<Props> = ({ navigation, route }) => {
             })}
           >
             <Text className="text-base text-text-primary">
-              {formatDateLabel(date, t, dateLocale)}
+              {formatDateLabel(date, t, dateLocale, today)}
             </Text>
           </TouchableOpacity>
           {!dateValid && (
@@ -431,6 +430,7 @@ const BloodPressureAddScreen: React.FC<Props> = ({ navigation, route }) => {
       <CalendarSheet
         ref={calendarRef}
         selectedDate={date}
+        hideToday={deviceToday !== today}
         onSelectDate={(d) => {
           setDate(d);
           calendarRef.current?.dismiss();
