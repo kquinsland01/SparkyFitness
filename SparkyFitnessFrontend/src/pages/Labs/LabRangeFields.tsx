@@ -26,7 +26,9 @@ export default function LabRangeFields({
   const missingUnit = !row.unit.trim();
   const incompatible =
     present &&
-    (row.text || !sameLabRangeUnit(row.unit, row.bandsUnit, markerKey));
+    (row.text ||
+      (row.bandsUnit !== '' &&
+        !sameLabRangeUnit(row.unit, row.bandsUnit, markerKey)));
   return (
     <details
       open={expanded || incompatible}

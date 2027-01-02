@@ -5,6 +5,7 @@ import { z } from 'zod';
 import {
   LAB_MARKER_PRESETS,
   createLabMarkerBodySchema,
+  labReportPreviewSchema,
   createLabReportBodySchema,
   createLabCsvReportBodySchema,
   labAliasLookupSchema,
@@ -952,7 +953,18 @@ router.post('/reports', async (req, res) => {
  *       content:
  *         application/json:
  *           schema:
- *             $ref: '#/components/schemas/CreateLabReportInput'
+ *             description: Every row requires explicit_marker set to true. Implicit marker aliases are not resolved.
+ *             allOf:
+ *               - $ref: '#/components/schemas/CreateLabReportInput'
+ *               - type: object
+ *                 properties:
+ *                   results:
+ *                     type: array
+ *                     items:
+ *                       type: object
+ *                       required: [explicit_marker]
+ *                       properties:
+ *                         explicit_marker: { type: boolean, enum: [true] }
  *     responses:
  *       200:
  *         description: Advisory match for the active profile
@@ -970,7 +982,7 @@ router.post('/reports', async (req, res) => {
  *         description: Missing check-in permission
  */
 router.post('/reports/check-duplicate', async (req, res) => {
-  const parsed = createLabReportBodySchema.safeParse(req.body);
+  const parsed = labReportPreviewSchema.safeParse(req.body);
   if (!parsed.success) return invalidBody(res, parsed.error);
   const { targetUserId, authenticatedUserId } = actingUsers(req);
   res.json({

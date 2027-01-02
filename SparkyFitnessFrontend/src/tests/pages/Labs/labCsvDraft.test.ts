@@ -38,6 +38,19 @@ it.each([
   }
 );
 
+it.each(['0x12', '1.0000000000000001', '1e-9'])(
+  'rejects invalid or lossy reference bounds in CSV review (%s)',
+  (low) => {
+    const { rows } = parseLabCsv(
+      LAB_CSV_HEADERS.join(',') + '\nHDL Cholesterol,mg/dL,,,,62',
+      DEFAULT_CSV_FORMAT
+    );
+    const [row] = csvDraft(rows!, [], {}, []);
+    expect(prepareRow({ ...row!, low, high: '20' }).error).toBe('range');
+    expect(prepareRow({ ...row!, high: low }).error).toBe('range');
+  }
+);
+
 it('only offers a single aligned timestamp for the chosen collection', () => {
   const file = 'Test,Unit,Optimal,Good,Fair,Value,Value\nX,%,,,,4,5';
   const preview = (preamble: string, column: number) =>

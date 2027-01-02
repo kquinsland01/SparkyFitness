@@ -243,6 +243,7 @@ export function prepareRow(row: ReportRow) {
       )
     : null;
   if (fields?.ambiguousNumber) return { error: 'decimal' } as const;
+  if (fields?.invalidBound) return { error: 'range' } as const;
   const numeric = row.text
     ? null
     : fields
@@ -267,7 +268,10 @@ export function prepareRow(row: ReportRow) {
     return { error: 'range' } as const;
   let ranges: LabRangeSnapshot | null;
   try {
-    ranges = parseLabRanges(row.bandsUnit, fields?.bands ?? row.bands);
+    ranges = parseLabRanges(
+      row.bandsUnit || row.unit,
+      fields?.bands ?? row.bands
+    );
   } catch {
     return { error: 'bands' } as const;
   }
@@ -275,7 +279,7 @@ export function prepareRow(row: ReportRow) {
     ranges &&
     (row.text ||
       !sameLabRangeUnit(
-        row.bandsUnit,
+        ranges.unit,
         row.unit,
         marker.kind === 'builtin' ? marker.key : null
       ))

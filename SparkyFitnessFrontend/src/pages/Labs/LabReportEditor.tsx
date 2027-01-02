@@ -4,6 +4,7 @@ import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus, Trash2 } from 'lucide-react';
 import {
+  labComparisonUnit,
   canRememberLabName,
   createLabCsvReportBodySchema,
   updateLabReportBodySchema,
@@ -89,9 +90,9 @@ export default function LabReportEditor({
   const expected = ({ marker, csv }: ReportRow) => {
     if (!csv || !marker) return '';
     const id = markerIdentity(marker, markers);
-    return markers.find((m) => m.id === id)?.latest
-      ? ''
-      : defaultUnit(marker, markers, sex);
+    const existing = markers.find((m) => m.id === id);
+    if (labComparisonUnit(existing?.latest)) return '';
+    return existing?.ref_range_unit ?? defaultUnit(marker, markers, sex);
   };
   // A refetch must never silently advance an open draft to a newer revision.
   const [original] = useState(report?.report);
@@ -724,6 +725,12 @@ export default function LabReportEditor({
                                       (row.low || row.high)
                                     )
                                       change({ boundsUnit: row.unit.trim() });
+                                    if (
+                                      row.csv &&
+                                      !row.bandsUnit &&
+                                      row.unit.trim()
+                                    )
+                                      change({ bandsUnit: row.unit.trim() });
                                   }}
                                   onChange={(e) =>
                                     change({

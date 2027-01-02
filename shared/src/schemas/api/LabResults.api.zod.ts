@@ -199,6 +199,13 @@ export const createLabReportBodySchema = z.strictObject({
 });
 export type CreateLabReportBody = z.infer<typeof createLabReportBodySchema>;
 
+// A duplicate check compares the exact targets shown in the editor. Implicit
+// writes can follow merge aliases and therefore cannot use this preview.
+export const labReportPreviewSchema = createLabReportBodySchema.refine(
+  (body) => body.results.every((row) => row.explicit_marker === true),
+  { path: ['results'], message: 'Choose an explicit marker for every row' }
+);
+
 const reportRevision = z.number().int().positive();
 
 /**

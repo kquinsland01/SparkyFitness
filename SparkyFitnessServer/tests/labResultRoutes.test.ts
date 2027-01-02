@@ -663,14 +663,28 @@ describe('POST /api/v2/lab-results/reports', () => {
       .post(preview)
       .send({ ...body, results: [] })
       .expect(400);
+    // A merged marker can redirect an implicit write to a different target.
+    for (const explicit_marker of [undefined, false]) {
+      await request(app)
+        .post(preview)
+        .send({
+          ...body,
+          results: [{ ...body.results[0], explicit_marker }],
+        })
+        .expect(400);
+    }
+    const reviewed = {
+      ...body,
+      results: [{ ...body.results[0], explicit_marker: true }],
+    };
     await request(app)
       .post(preview)
-      .send(body)
+      .send(reviewed)
       .expect(200, { duplicate: true });
     expect(reports.hasMatchingLabReport).toHaveBeenCalledTimes(1);
     expect(reports.hasMatchingLabReport).toHaveBeenCalledWith(
       'test-user-id',
-      body,
+      reviewed,
       'test-user-id'
     );
   });

@@ -1174,6 +1174,112 @@ describe('grouped lab reports', () => {
     change('Collection date', '2026-06-12');
   };
 
+  it.each(['markers', 'latest'] as const)(
+    'lets a user cancel a failed CSV %s refresh and retry without losing the page',
+    async (resource) => {
+      await previewFile(
+        'Measurement,Unit,Optimal Range,Good Range,Fair Range,actual value\nHbA1c,%,,,,5'
+      );
+      const list =
+        resource === 'markers' ? api.listLabMarkers : api.listLatestLabResults;
+      list.mockRejectedValueOnce(new Error('offline'));
+      fireEvent.click(button('Check measurements'));
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        /Could not load saved/
+      );
+      fireEvent.click(button('Cancel'));
+      expect(
+        await screen.findByRole('button', { name: /HbA1c/ })
+      ).toBeVisible();
+      expect(button('Add lab result')).toBeEnabled();
+      fireEvent.pointerDown(button('Import data'), {
+        button: 0,
+        ctrlKey: false,
+      });
+      fireEvent.click(
+        await screen.findByRole('menuitem', { name: 'From CSV' })
+      );
+      expect(await screen.findByLabelText('Lab CSV file')).toBeInTheDocument();
+    }
+  );
+
+  it('does not auto-select a built-in name removed since the page was loaded', async () => {
+    api.listLabMarkerNames.mockResolvedValueOnce([
+      {
+        marker_key: 'hdl',
+        display_name: 'Panel X',
+        updated_at: '2026-06-12T00:00:00Z',
+      },
+    ]);
+    await upload('Panel X,mg/dL,,,,61');
+    expect(screen.getByLabelText('Search markers')).toHaveValue('Panel X');
+    fireEvent.click(button('Review report'));
+    expect(api.checkLabDuplicate).not.toHaveBeenCalled();
+  });
+
+  it('refreshes custom markers before matching an ambiguous CSV name', async () => {
+    api.listLabMarkers
+      .mockResolvedValueOnce([])
+      .mockResolvedValue([customMarker({ name: 'HbA1c' })]);
+    await upload('HbA1c,%,,,,5');
+    expect(screen.getByText(/Several markers match/)).toBeInTheDocument();
+    expect(
+      await screen.findByRole('button', { name: 'HbA1c Custom' })
+    ).toBeVisible();
+    fireEvent.click(button('Review report'));
+    expect(api.checkLabDuplicate).not.toHaveBeenCalled();
+  });
+
+  it('uses the preset unit warning when the latest result has no comparison unit', async () => {
+    api.listLatestLabResults.mockResolvedValue([
+      result({
+        value_text: 'Negative',
+        value_numeric: null,
+        unit: '',
+        latest_numeric_unit: null,
+      }),
+    ]);
+    await upload('HbA1c,mmol/mol,,,,34');
+    expect(screen.getByText(/This marker usually uses %/)).toBeInTheDocument();
+    fireEvent.click(button('Review report'));
+    await screen.findByRole('button', { name: 'Save' });
+    expect(screen.getByText(/This marker usually uses %/)).toBeInTheDocument();
+    expect(screen.queryByText(/Previous unit/)).toBeNull();
+  });
+
+  it('preserves printed ranges while a missing CSV unit is corrected', async () => {
+    await upload('HDL Cholesterol,,80-100,60-100,40-100,62');
+    fireEvent.click(button('Review report'));
+    expect(api.checkLabDuplicate).not.toHaveBeenCalled();
+    change('Unit', 'mg');
+    change('Unit', 'mg/dL');
+    expect(screen.getByLabelText('Good')).toHaveValue('60-100');
+    fireEvent.blur(screen.getByLabelText('Unit'));
+    fireEvent.click(button('Review report'));
+    await screen.findByRole('button', { name: 'Save' });
+    expect(api.checkLabDuplicate.mock.calls[0]?.[1].results[0]).toMatchObject({
+      unit: 'mg/dL',
+      ranges: { unit: 'mg/dL', good: { low: 60, high: 100 } },
+    });
+  });
+
+  it('reopens the included CSV row when a preceding skipped row changes the server position', async () => {
+    api.saveLabReport.mockRejectedValueOnce(
+      new HttpApiError('Gone', 400, 'LAB_MARKER_UNAVAILABLE', { position: 0 })
+    );
+    await upload('Skip me,mg/dL,,,,1\nHDL Cholesterol,mg/dL,,,,61');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Skip row' })[0]!);
+    fireEvent.click(button('Review report'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
+    expect(
+      await screen.findByText(
+        /Measurement 2 uses a marker that is no longer available/
+      )
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText('Search markers')).toBeInTheDocument();
+    expect(button('Undo skip')).toBeInTheDocument();
+  });
+
   it('shows one previous-unit warning through CSV review and saves the printed scale', async () => {
     await upload('HbA1c,mmol/mol,20-35,18-40,15-42,34');
     const notice = /Previous unit: %.*mmol\/mol/;
@@ -1410,7 +1516,7 @@ describe('grouped lab reports', () => {
       ).toBeVisible();
       fireEvent.click(button('Edit'));
       change('Lab', report.lab_name);
-      fireEvent.click(button('Save'));
+      fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
       await waitFor(() => expect(api.updateLabResult).toHaveBeenCalledTimes(1));
       const [rowId, payload] = first(api.updateLabResult.mock.calls);
       expect(rowId).toBe(corrected.id);
@@ -1486,7 +1592,7 @@ describe('grouped lab reports', () => {
     fireEvent.click(button('Review report'));
     await screen.findByRole('button', { name: 'Save' });
     expect(screen.getByText(notice)).toBeInTheDocument();
-    fireEvent.click(button('Save'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
     await waitFor(() => expect(api.saveLabReport).toHaveBeenCalledTimes(1));
     expect(api.saveLabReport.mock.calls[0]?.[0].body.results[0]).toMatchObject({
       unit: 'mmol/mol',
@@ -1540,7 +1646,7 @@ describe('grouped lab reports', () => {
     expect(
       screen.getByText('Test Lab · 2026-02-01 · 09:30')
     ).toBeInTheDocument();
-    fireEvent.click(button('Save'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
     await waitFor(() => expect(api.saveLabReport).toHaveBeenCalledTimes(2));
     const [firstCall, second] = api.saveLabReport.mock.calls;
@@ -1570,13 +1676,13 @@ describe('grouped lab reports', () => {
     });
     fireEvent.click(button('Review report'));
     expect(await screen.findByRole('button', { name: 'Save' })).toBeDisabled();
-    fireEvent.click(screen.getByLabelText(/I know what/));
+    fireEvent.click(await screen.findByLabelText(/I know what/));
     expect(button('Save')).toBeEnabled();
     fireEvent.click(button('Back'));
     fireEvent.click(button('Review report'));
     expect(await screen.findByRole('button', { name: 'Save' })).toBeDisabled();
-    fireEvent.click(screen.getByLabelText(/I know what/));
-    fireEvent.click(button('Save'));
+    fireEvent.click(await screen.findByLabelText(/I know what/));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
     await waitFor(() => expect(api.saveLabReport).toHaveBeenCalledTimes(1));
   });
   it.each([
@@ -1632,8 +1738,8 @@ describe('grouped lab reports', () => {
       expect(screen.getByLabelText('Low')).toHaveValue(same ? '20' : '');
       expect(screen.getByLabelText('High')).toHaveValue(same ? '42' : '');
       fireEvent.click(button('Review report'));
-      expect(screen.getByText('34 mmol/mol')).toBeInTheDocument();
-      fireEvent.click(button('Save'));
+      expect(await screen.findByText('34 mmol/mol')).toBeInTheDocument();
+      fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
       await waitFor(() => expect(api.saveLabReport).toHaveBeenCalledTimes(1));
       expect(
         api.saveLabReport.mock.calls[0]?.[0].body.results[0]
@@ -1697,7 +1803,7 @@ describe('grouped lab reports', () => {
             { position: 1 }
           )
         );
-      fireEvent.click(button('Save'));
+      fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
       fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
       await screen.findByText(
         /Measurement 2 uses a marker that is no longer available/
@@ -1711,7 +1817,7 @@ describe('grouped lab reports', () => {
       change('Search markers', 'Panel C');
       fireEvent.click(button('Add "Panel C" as a new marker'));
       fireEvent.click(button('Review report'));
-      fireEvent.click(button('Save'));
+      fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
       await waitFor(() => expect(api.saveLabReport).toHaveBeenCalledTimes(3));
       const corrected = api.saveLabReport.mock.calls[2]![0];
       expect(corrected.body.results).toMatchObject([
@@ -1738,7 +1844,7 @@ describe('grouped lab reports', () => {
       .mockRejectedValueOnce(new Error('Lost response'))
       .mockRejectedValueOnce(new HttpApiError('Invalid request body', 400));
     fireEvent.click(button('Review report'));
-    fireEvent.click(button('Save'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
     await waitFor(() => expect(api.saveLabReport).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(button('Retry')).toBeEnabled());
@@ -1765,7 +1871,7 @@ describe('grouped lab reports', () => {
         })
       );
       fireEvent.click(button('Review report'));
-      fireEvent.click(button('Save'));
+      fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
       expect(await screen.findByRole('alert')).toHaveTextContent(
         'Measurement 2 uses a name reserved'
       );
@@ -1776,7 +1882,7 @@ describe('grouped lab reports', () => {
       change('Search markers', 'Homocysteine');
       fireEvent.click(button('Homocysteine Custom'));
       fireEvent.click(button('Review report'));
-      fireEvent.click(button('Save'));
+      fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
       await waitFor(() => expect(api.saveLabReport).toHaveBeenCalledTimes(2));
       expect(api.saveLabReport.mock.calls[1]?.[0].body.results).toMatchObject([
         { notes: 'keep me' },
@@ -1796,7 +1902,7 @@ describe('grouped lab reports', () => {
     });
     api.saveLabReport.mockRejectedValueOnce(new HttpApiError('Conflict', 409));
     fireEvent.click(button('Review report'));
-    fireEvent.click(button('Save'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Check for a marker name'
     );
@@ -1806,7 +1912,7 @@ describe('grouped lab reports', () => {
     change('Search markers', 'Homocysteine');
     fireEvent.click(button('Homocysteine Custom'));
     fireEvent.click(button('Review report'));
-    fireEvent.click(button('Save'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
     await waitFor(() => expect(api.saveLabReport).toHaveBeenCalledTimes(2));
     expect(api.saveLabReport.mock.calls[1]?.[0].body.results[1]).toMatchObject({
       custom_marker_id: customMarker().id,
@@ -1830,7 +1936,7 @@ describe('grouped lab reports', () => {
         })
       );
     fireEvent.click(button('Review report'));
-    fireEvent.click(button('Save'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
     await screen.findByText(/Measurement 2 uses a name reserved/);
     expect(toast).not.toHaveBeenCalled();
@@ -1842,7 +1948,7 @@ describe('grouped lab reports', () => {
     change('Search markers', 'Homocysteine');
     fireEvent.click(button('Homocysteine Custom'));
     fireEvent.click(button('Review report'));
-    fireEvent.click(button('Save'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
     await waitFor(() => expect(api.saveLabReport).toHaveBeenCalledTimes(3));
     const keys = api.saveLabReport.mock.calls.map(([{ body }]) =>
       'client_request_id' in body ? body.client_request_id : undefined
@@ -1858,7 +1964,7 @@ describe('grouped lab reports', () => {
       .mockRejectedValueOnce(new Error('Lost response'))
       .mockRejectedValueOnce(new HttpApiError('Conflict', 409));
     fireEvent.click(button('Review report'));
-    fireEvent.click(button('Save'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
     await screen.findByText(/previous save could not be verified/);
     expect(button('Retry')).toBeDisabled();
@@ -1887,16 +1993,16 @@ describe('grouped lab reports', () => {
     api.saveLabReport.mockRejectedValueOnce(
       new HttpApiError('Changed', 400, 'LAB_MARKER_CHANGED', { position: 2 })
     );
-    fireEvent.click(button('Save'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Check the marker for measurement 3'
     );
     change('Search markers', 'Panel B');
     fireEvent.click(await screen.findByRole('button', { name: 'Panel B' }));
     fireEvent.click(button('Review report'));
-    expect(button('Save')).toBeDisabled();
-    fireEvent.click(screen.getByLabelText(/I know what/));
-    fireEvent.click(button('Save'));
+    expect(await screen.findByRole('button', { name: 'Save' })).toBeDisabled();
+    fireEvent.click(await screen.findByLabelText(/I know what/));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
     await waitFor(() => expect(api.saveLabReport).toHaveBeenCalledTimes(2));
     const id = customMarker().id;
     expect(
@@ -1928,10 +2034,10 @@ describe('grouped lab reports', () => {
       });
       fireEvent.click(button('Review report'));
       if (previouslyConfirmed)
-        fireEvent.click(screen.getByLabelText(/I know what/));
+        fireEvent.click(await screen.findByLabelText(/I know what/));
       api.listLabMarkers.mockResolvedValue([customMarker({ name: 'Panel B' })]);
       api.saveLabReport.mockRejectedValueOnce(new Error('Network error'));
-      fireEvent.click(button('Save'));
+      fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
       expect(
         await screen.findByRole('button', { name: 'Retry' })
       ).toBeDisabled();
@@ -1988,8 +2094,10 @@ describe('grouped lab reports', () => {
         target: { value: '17' },
       });
       fireEvent.click(button('Review report'));
-      expect(button('Save')).toBeDisabled();
-      fireEvent.click(screen.getByLabelText(/I know what/));
+      expect(
+        await screen.findByRole('button', { name: 'Save' })
+      ).toBeDisabled();
+      fireEvent.click(await screen.findByLabelText(/I know what/));
       expect(button('Save')).toBeEnabled();
     }
   );
@@ -2065,7 +2173,7 @@ describe('grouped lab reports', () => {
         expect(api.saveLabReport).not.toHaveBeenCalled();
         return;
       }
-      fireEvent.click(button('Save'));
+      fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
       await waitFor(() => expect(api.saveLabReport).toHaveBeenCalledTimes(1));
       const saved = first(api.saveLabReport.mock.calls)[0];
       expect(saved).toMatchObject({
@@ -2088,7 +2196,7 @@ describe('grouped lab reports', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'changed or is unavailable'
     );
-    expect(button('Save')).toBeDisabled();
+    expect(await screen.findByRole('button', { name: 'Save' })).toBeDisabled();
     expect(api.saveLabReport.mock.calls[0]?.[0]).toMatchObject({
       id,
       body: {

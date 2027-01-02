@@ -42,18 +42,24 @@ export interface LabHistoryQuery {
 // Pin draft data and retry keys to the profile that opened the editor,
 // even when a different tab switches the active profile cookie.
 
-export const listLabMarkers = (owner: string): Promise<LabMarkerResponse[]> =>
+export const listLabMarkers = (
+  owner: string,
+  suppressErrorToast = false
+): Promise<LabMarkerResponse[]> =>
   apiCall('/v2/lab-results/markers', {
     headers: forProfile(owner),
+    suppressErrorToast,
     method: 'GET',
   });
 
 /** The newest result of every marker. */
 export const listLatestLabResults = (
-  owner: string
+  owner: string,
+  suppressErrorToast = false
 ): Promise<LabResultResponse[]> =>
   apiCall('/v2/lab-results/latest', {
     headers: forProfile(owner),
+    suppressErrorToast,
     method: 'GET',
   });
 

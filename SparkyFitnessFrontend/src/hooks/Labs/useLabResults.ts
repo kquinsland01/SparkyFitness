@@ -342,22 +342,40 @@ export const useDeleteLabReport = (owner: string) => {
 
 // Read-only POSTs keep names and lab values out of URLs and query keys.
 export function useLabCsvPreview(owner: string) {
-  const lookup = useMutation({
+  const client = useQueryClient();
+  const refresh = useMutation({
     networkMode: 'always',
     retry: false,
     meta: { silentError: true },
     mutationFn: async (names: string[]) => {
-      const [saved, aliases, displayNames] = await Promise.all([
-        labApi.lookupLabAliases(owner, names),
+      // A rename or a newly created custom marker can change an exact match
+      // into an ambiguous one. Refresh the same owner-scoped data the picker uses.
+      const [saved, aliases, displayNames, custom, latest] = await Promise.all([
+        names.length ? labApi.lookupLabAliases(owner, names) : [],
         labApi.listLabMarkerAliases(owner),
         labApi.listLabMarkerNames(owner),
+        labApi.listLabMarkers(owner, true),
+        labApi.listLatestLabResults(owner, true),
       ]);
       return {
         saved,
+        displayNames,
+        custom,
+        latest,
         merged: labMarkerAliasLookups(aliases ?? [], displayNames ?? []),
       };
     },
   });
+  // Publish a complete catalog only after all reads succeed. A failed preview
+  // should leave the page usable. Per-call callbacks stop on dialog unmount.
+  const lookup = (names: string[]) =>
+    refresh.mutateAsync(names, {
+      onSuccess: ({ displayNames, custom, latest }) => {
+        client.setQueryData([...labKeys.names(), owner], displayNames);
+        client.setQueryData([...labKeys.markers(), owner], custom);
+        client.setQueryData([...labKeys.latest(), owner], latest);
+      },
+    });
   const check = useMutation({
     networkMode: 'always',
     retry: false,

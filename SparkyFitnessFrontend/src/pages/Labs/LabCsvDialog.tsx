@@ -1,6 +1,9 @@
 import { useMemo, useState, type ComponentProps } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  buildLabMarkers,
+  withLabMarkerNames,
+  type LabMarkerLabels,
   LAB_CSV_HEADERS,
   parseLabCsv,
   type LabCsvSelection,
@@ -30,7 +33,7 @@ export default function LabCsvDialog(
   props: Pick<
     ComponentProps<typeof LabReportEditor>,
     'owner' | 'markers' | 'labels' | 'sex' | 'onClose'
-  >
+  > & { catalogLabels: LabMarkerLabels }
 ) {
   const { t } = useTranslation();
   const { options, setOptions, resetForNewInput } = useCsvFormat();
@@ -88,12 +91,11 @@ export default function LabCsvDialog(
       ...new Set(parsed.rows.filter(canRememberLabName).map((row) => row.name)),
     ];
     try {
-      const { saved, merged } = names.length
-        ? await lookup.mutateAsync(names)
-        : { saved: [], merged: [] };
-      setDraft(
-        csvDraft(parsed.rows, props.markers, props.labels, saved, merged)
-      );
+      const { saved, merged, displayNames, custom, latest } =
+        await lookup(names);
+      const labels = withLabMarkerNames(props.catalogLabels, displayNames);
+      const markers = buildLabMarkers(custom, latest, labels, props.sex);
+      setDraft(csvDraft(parsed.rows, markers, labels, saved, merged));
     } catch {
       setError(
         t(

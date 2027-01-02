@@ -509,7 +509,7 @@ const ProfileLabs = ({
                   </CardHeader>
                   <CardContent className="space-y-4">
                     {formatLabRange(range.low, range.high, chartUnit) && (
-                      <p className="text-sm text-muted-foreground">
+                      <div className="text-sm text-muted-foreground">
                         {chartSource && (
                           <Badge className="mr-2" variant="outline">
                             {chartSource}
@@ -526,7 +526,7 @@ const ProfileLabs = ({
                             ),
                           }
                         )}
-                      </p>
+                      </div>
                     )}
                     {hasFasting && (
                       <div
@@ -749,6 +749,7 @@ const ProfileLabs = ({
 
       {csvOpen && (
         <LabCsvDialog
+          catalogLabels={catalogLabels}
           owner={owner}
           markers={markers}
           labels={labels}

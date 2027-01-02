@@ -90,6 +90,9 @@ export function readLabCsvFields(
       good: interval(good),
       fair: interval(fair),
     },
+    invalidBound: [fields.low, fields.high].some(
+      (raw) => !!raw?.trim() && labCsvNumber(raw, format) === null
+    ),
     low: literal(fields.low ?? ''),
     high: literal(fields.high ?? ''),
     ambiguousNumber,
@@ -162,10 +165,14 @@ export function parseLabCsv(
     );
     if (numeric === null) issues.push('number');
     if (ambiguousNumber) needsDecimalChoice = true;
-    try {
-      parseLabRanges(unit, bands);
-    } catch {
-      issues.push('ranges');
+    // A range snapshot needs a valid unit. Report the unit first, then
+    // validate the intervals against the corrected unit in the editor.
+    if (!issues.includes('unit')) {
+      try {
+        parseLabRanges(unit, bands);
+      } catch {
+        issues.push('ranges');
+      }
     }
     rows.push({
       section,

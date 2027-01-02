@@ -45,8 +45,6 @@ export interface CsvParseResult<
 }
 
 export interface ParseCsvOptions {
-  /** Keep empty records when the importer needs physical source line numbers. */
-  keepEmptyLines?: boolean;
   /** Column names to scan for decimal-format evidence. Omit to skip detection (defaults to 'us'). */
   numericColumns?: string[];
   /** Cap on rows Papa parses — pass a small number for a live preview. */
@@ -71,7 +69,7 @@ export function parseCsv<
 ): CsvParseResult<T> {
   const papaConfig: Papa.ParseConfig<T> = {
     header: true,
-    skipEmptyLines: !opts.keepEmptyLines,
+    skipEmptyLines: true,
     transformHeader: trimHeader,
     quoteChar: options.quoteChar,
   };
