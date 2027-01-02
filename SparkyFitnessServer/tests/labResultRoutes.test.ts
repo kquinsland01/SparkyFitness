@@ -388,6 +388,14 @@ describe('Lab result routes (v2)', () => {
         .post('/api/v2/lab-results/imports')
         .send({ entry_date, results: [result] })
         .expect(400);
+      await request(app)
+        .post('/api/v2/lab-results/imports')
+        .send({
+          entry_date,
+          [field]: null,
+          results: [{ marker_key: 'hdl', value_numeric: 50, unit: 'mg/dL' }],
+        })
+        .expect(400);
       expect(labRepo.createLabResult).not.toHaveBeenCalled();
       expect(labRepo.updateLabResult).not.toHaveBeenCalled();
       expect(labRepo.importLabReport).not.toHaveBeenCalled();

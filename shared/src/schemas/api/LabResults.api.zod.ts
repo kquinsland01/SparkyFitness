@@ -324,6 +324,7 @@ const importResultSchema = z
 
 /** POST /api/v2/lab-results/imports: the reviewed results of one lab report. */
 export const importLabReportBodySchema = z.object({
+  ...noRangeWrites,
   /**
    * A key the client makes once per reviewed report and sends again when it
    * retries the same save. A key already used by this user returns the report
