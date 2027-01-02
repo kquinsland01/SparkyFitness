@@ -366,6 +366,42 @@ describe('Lab result routes (v2)', () => {
     });
   });
 
+  it.each(['ranges', 'original_ranges'])(
+    'rejects unsupported %s writes before changing results',
+    async (field) => {
+      const result = {
+        marker_key: 'hdl',
+        value_numeric: 50,
+        unit: 'mg/dL',
+        [field]: null,
+      };
+      const entry_date = '2026-09-12';
+      await request(app)
+        .post('/api/v2/lab-results/entries')
+        .send({ ...result, entry_date })
+        .expect(400);
+      await request(app)
+        .put('/api/v2/lab-results/entries/' + ID)
+        .send({ [field]: null })
+        .expect(400);
+      await request(app)
+        .post('/api/v2/lab-results/imports')
+        .send({ entry_date, results: [result] })
+        .expect(400);
+      await request(app)
+        .post('/api/v2/lab-results/imports')
+        .send({
+          entry_date,
+          [field]: null,
+          results: [{ marker_key: 'hdl', value_numeric: 50, unit: 'mg/dL' }],
+        })
+        .expect(400);
+      expect(labRepo.createLabResult).not.toHaveBeenCalled();
+      expect(labRepo.updateLabResult).not.toHaveBeenCalled();
+      expect(labRepo.importLabReport).not.toHaveBeenCalled();
+    }
+  );
+
   describe('entries', () => {
     it('lists with filters and a default limit', async () => {
       vi.mocked(labRepo.listLabResults).mockResolvedValue([result]);

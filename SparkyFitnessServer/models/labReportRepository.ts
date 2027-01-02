@@ -1,4 +1,9 @@
 import {
+  rangeChange,
+  writeLabRanges,
+  type RangeWrite,
+} from './labRangeRepository.js';
+import {
   withClient,
   withTransaction,
   type TransactionClient,
@@ -123,7 +128,7 @@ export function updateLabReport(
   return withLabWrite(userId, authenticatedUserId, async (client, actor) => {
     const previous = await lockReport(client, userId, id, data.revision);
     if (!previous) return null;
-    const existing = await reportResults(client, userId, id);
+    const existing = await reportResults(client, userId, id, 'edit');
     if (!existing.length) return null;
     const byId = new Map(existing.map((result) => [result.id, result]));
     const day = data.entry_date ?? previous.collected_on;
@@ -153,6 +158,7 @@ export function updateLabReport(
     );
     if (removed.rowCount !== existing.length - kept.length)
       throw new Error('Incomplete report removal');
+    const writes: RangeWrite[] = [];
     // Resolve implicit additions and reclaim explicit names from one snapshot.
     const aliases = data.results.some(
       (row) =>
@@ -180,6 +186,17 @@ export function updateLabReport(
         const { low, high } = updatedReferenceBounds(old, row);
         if (low !== null && high !== null && low > high)
           throw new ValidationError('Invalid reference range');
+        writes.push(
+          ...rangeChange(
+            {
+              ...old,
+              unit: row.unit ?? old.unit,
+              value_numeric: row.value_numeric ?? null,
+            },
+            row.ranges,
+            old
+          )
+        );
         const updated = await client.query(
           `UPDATE lab_results SET report_position=$4, value_numeric=$5, value_text=$6, unit=$7,
           ref_range_low=$8,ref_range_high=$9,notes=$10,
@@ -235,8 +252,10 @@ export function updateLabReport(
           aliases
         );
         if (!saved) throw new UnknownLabMarkerError(position);
+        writes.push(...rangeChange(saved, row.ranges));
       }
     }
+    await writeLabRanges(client, userId, writes);
     const { rows } = await client.query(
       `UPDATE lab_reports SET revision=revision+1,collected_on=$3,lab_name=$4,collected_time=$5,updated_by_user_id=$6,updated_at=NOW()
       WHERE user_id=$1 AND id=$2 RETURNING *`,

@@ -1,3 +1,7 @@
+import {
+  labRangeSnapshotSchema,
+  sameLabRangeUnit,
+} from '../../utils/labRanges.ts';
 import { z } from 'zod';
 import { labReportOriginSchema } from '../database/LabReports.zod.ts';
 import { LAB_MARKER_PRESETS } from '../../constants/labMarkers.ts';
@@ -116,7 +120,15 @@ const markerIssue = {
   path: ['marker_key'],
 };
 
+// Only grouped reports write ranges. Reject these keys on older endpoints
+// instead of silently discarding a correction or an original snapshot.
+const noRangeWrites = {
+  ranges: z.never().optional(),
+  original_ranges: z.never().optional(),
+};
+
 export const createLabResultBodySchema = resultFields
+  .extend(noRangeWrites)
   .refine(hasOneMarker, markerIssue)
   .refine((body) => body.value_numeric != null || body.value_text != null, {
     message: 'Provide value_numeric or value_text',
@@ -129,8 +141,24 @@ const collectionTime = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 const groupedLabResultFields = resultFields
   .extend({ explicit_marker: z.boolean().optional() })
   .omit({ entry_date: true, lab_name: true, source: true })
-  .extend({ unit: unitSchema.optional() })
+  .extend({
+    unit: unitSchema.optional(),
+    ranges: labRangeSnapshotSchema.nullable().optional(),
+  })
   .strict()
+  .refine(
+    (row) =>
+      !row.ranges ||
+      (row.value_numeric != null &&
+        (row.unit === undefined ||
+          sameLabRangeUnit(row.unit, row.ranges.unit, row.marker_key) ||
+          // A printed name may resolve to a renamed built-in. The transaction
+          // checks the resolved marker before any ranges can be committed.
+          (!!row.custom_marker_name &&
+            !row.explicit_marker &&
+            !!row.unit.trim()))),
+    { path: ['ranges'], message: 'Ranges require a matching numeric result' }
+  )
   .refine(hasOneMarker, markerIssue)
   .refine(refRangeOrdered, refRangeOrderedIssue);
 const groupedLabResultSchema = groupedLabResultFields
@@ -146,6 +174,10 @@ const editedLabResultSchema = groupedLabResultFields
   .safeExtend({
     id: z.string().uuid().optional(),
   })
+  .refine(
+    (row) => row.id !== undefined || row.unit !== undefined || !row.ranges,
+    { path: ['unit'], message: 'Unit required for these ranges' }
+  )
   .refine(
     (row) =>
       row.id
@@ -175,6 +207,7 @@ const reportRevision = z.number().int().positive();
  */
 export const updateLabResultBodySchema = z
   .object({
+    ...noRangeWrites,
     /** When editing a linked result, reject a stale report snapshot. */
     report_revision: reportRevision.optional(),
     marker_key: z
@@ -204,6 +237,8 @@ export const updateLabResultBodySchema = z
 export type UpdateLabResultBody = z.infer<typeof updateLabResultBodySchema>;
 
 export const labResultResponseSchema = z.object({
+  ranges: labRangeSnapshotSchema.nullable().optional(),
+  original_ranges: labRangeSnapshotSchema.nullable().optional(),
   report_id: z.string().uuid().nullable().optional(),
   /** Only manual reports share a locked date and lab across their results. */
   report_origin: labReportOriginSchema.optional(),
@@ -252,6 +287,7 @@ export type LabResultListQuery = z.infer<typeof labResultListQuerySchema>;
 
 const importResultSchema = z
   .object({
+    ...noRangeWrites,
     /** A built-in marker, or... */
     marker_key: z
       .string()
@@ -288,6 +324,7 @@ const importResultSchema = z
 
 /** POST /api/v2/lab-results/imports: the reviewed results of one lab report. */
 export const importLabReportBodySchema = z.object({
+  ...noRangeWrites,
   /**
    * A key the client makes once per reviewed report and sends again when it
    * retries the same save. A key already used by this user returns the report

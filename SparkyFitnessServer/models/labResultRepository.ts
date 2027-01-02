@@ -1,5 +1,15 @@
 import type { PoolClient } from 'pg';
-import { labReportOriginSchema } from '@workspace/shared';
+import {
+  rangeApplies,
+  rangeChange,
+  writeLabRanges,
+  type RangeWrite,
+} from './labRangeRepository.js';
+import {
+  labRangeSnapshotSchema,
+  sameLabRangeUnit,
+  labReportOriginSchema,
+} from '@workspace/shared';
 import {
   ReportMarkerChangedError,
   ReportMarkerNameTakenError,
@@ -63,6 +73,15 @@ function mapRowToMarker(row: Record<string, unknown>): LabMarkerResponse {
 }
 
 function mapRowToResult(row: Record<string, unknown>): LabResultResponse {
+  const result = mapStoredResult(row);
+  // A server predating range snapshots may have changed the unit or value.
+  // Hide stale tiers on read. Writers need the stored version to clear them.
+  if (result.ranges && !rangeApplies(result, result.ranges))
+    result.ranges = null;
+  return result;
+}
+
+function mapStoredResult(row: Record<string, unknown>): LabResultResponse {
   const entryDate = String(row.entry_date);
   return {
     id: String(row.id),
@@ -76,6 +95,12 @@ function mapRowToResult(row: Record<string, unknown>): LabResultResponse {
     ...(typeof row.report_revision === 'number'
       ? { report_revision: Number(row.report_revision) }
       : {}),
+    ranges: row.current_ranges
+      ? labRangeSnapshotSchema.parse(row.current_ranges)
+      : null,
+    original_ranges: row.original_ranges
+      ? labRangeSnapshotSchema.parse(row.original_ranges)
+      : null,
     report_position: toNumberOrNull(row.report_position),
     report_created_at: row.report_created_at
       ? toIso(row.report_created_at)
@@ -371,8 +396,9 @@ export function deleteLabMarker(
 // Known collection times sort ahead of date-only entries. PostgreSQL now()
 // is constant inside a transaction, so repeated markers need a row position.
 const resultColumns =
-  'r.*, p.collected_time, p.created_at AS report_created_at, p.revision AS report_revision, p.origin AS report_origin';
+  'r.*, p.collected_time, p.created_at AS report_created_at, p.revision AS report_revision, p.origin AS report_origin, bands.current_ranges, bands.original_ranges';
 const resultFrom = `FROM lab_results r
+  LEFT JOIN lab_result_ranges bands ON bands.user_id=r.user_id AND bands.result_id=r.id
   LEFT JOIN lab_reports p ON p.id = r.report_id AND p.user_id = r.user_id`;
 const resultOrder = `r.entry_date DESC, p.collected_time DESC NULLS LAST,
   date_trunc('milliseconds', COALESCE(p.created_at,r.created_at)) DESC,
@@ -586,7 +612,9 @@ export async function insertResult(
   client: TransactionClient,
   userId: string,
   actor: string,
-  data: CreateLabResultBody & { explicit_marker?: boolean },
+  data: Omit<CreateLabResultBody, 'ranges' | 'original_ranges'> & {
+    explicit_marker?: boolean;
+  },
   group?: {
     id: string;
     position: number;
@@ -777,7 +805,7 @@ export async function updateLabResult(
       [resultId, userId]
     );
     if (!existing.rows[0]) return null;
-    const row = mapRowToResult(existing.rows[0]);
+    const row = mapStoredResult(existing.rows[0]);
     const sharedCollection = row.report_origin === 'manual';
     if (
       sharedCollection &&
@@ -834,15 +862,20 @@ export async function updateLabResult(
     if (result.rows[0] && data.marker_key) {
       await dropKeyAlias(client, userId, data.marker_key);
     }
-    return result.rows[0]
-      ? mapRowToResult({
-          ...result.rows[0],
-          collected_time: row.collected_time,
-          report_created_at: row.report_created_at,
-          report_revision: row.report_revision,
-          report_origin: row.report_origin,
-        })
-      : null;
+    if (!result.rows[0]) return null;
+    const updated = mapStoredResult({
+      ...result.rows[0],
+      collected_time: row.collected_time,
+      report_created_at: row.report_created_at,
+      report_revision: row.report_revision,
+      report_origin: row.report_origin,
+      original_ranges: row.original_ranges,
+      current_ranges: row.ranges,
+    });
+    const writes = rangeChange(updated, undefined, row);
+    await writeLabRanges(client, userId, writes);
+    if (writes.length) updated.ranges = null;
+    return updated;
   });
 }
 
@@ -880,14 +913,15 @@ export function mapRowToReport(
 export async function reportResults(
   client: TransactionClient,
   userId: string,
-  reportId: string
+  reportId: string,
+  mode: 'read' | 'edit' = 'read'
 ) {
   const rows = await client.query(
     `SELECT ${resultColumns} ${resultFrom} WHERE r.user_id=$1 AND r.report_id=$2
          ORDER BY r.report_position NULLS LAST,r.created_at,r.id`,
     [userId, reportId]
   );
-  return rows.rows.map(mapRowToResult);
+  return rows.rows.map(mode === 'edit' ? mapStoredResult : mapRowToResult);
 }
 
 export function orderedRows<
@@ -1119,6 +1153,7 @@ async function writeReport(
   }
   const report = mapRowToReport(inserted.rows[0]);
   const results: LabResultResponse[] = [];
+  const writes: RangeWrite[] = [];
   const aliases = await loadAliasLookups(client, userId);
   for (const { row, position, checkMarkerChoice } of orderedRows(
     data.results
@@ -1147,8 +1182,14 @@ async function writeReport(
       aliases
     );
     if (!saved) throw new UnknownLabMarkerError(position);
-    results[position] = saved;
+    writes.push(...rangeChange(saved, row.ranges));
+    results[position] = {
+      ...saved,
+      ranges: row.ranges ?? null,
+      original_ranges: row.ranges ?? null,
+    };
   }
+  await writeLabRanges(client, userId, writes);
   return { report, results, replayed: false };
 }
 
@@ -1540,9 +1581,19 @@ export async function mergeLabMarkers(
       target.custom_marker_id ?? null,
     ];
 
-    const moving = await client.query(
-      `SELECT entry_date::text AS entry_date, unit FROM lab_results
-       WHERE ${sourcePredicate}`,
+    const moving = await client.query<{
+      id: string;
+      entry_date: string;
+      unit: string;
+      marker_key: string | null;
+      numeric: boolean;
+      range_unit: string | null;
+    }>(
+      `SELECT id, entry_date::text AS entry_date, unit, marker_key,
+         value_numeric IS NOT NULL AS numeric,
+         (SELECT bands.current_ranges->>'unit' FROM lab_result_ranges bands
+          WHERE bands.user_id=$1 AND bands.result_id=lab_results.id) AS range_unit
+       FROM lab_results WHERE ${sourcePredicate}`,
       [userId, sourceKeys, sourceIds]
     );
     const staying = await client.query(
@@ -1562,7 +1613,7 @@ export async function mergeLabMarkers(
         ?.unit ?? targetDefaultUnit;
 
     const conflicts = new Map<string, number>();
-    for (const row of moving.rows as { unit: string }[]) {
+    for (const row of moving.rows) {
       if (row.unit.trim() === '' || targetUnit.trim() === '') continue;
       if (sameLabUnit(row.unit, targetUnit, target.marker_key)) continue;
       conflicts.set(row.unit, (conflicts.get(row.unit) ?? 0) + 1);
@@ -1570,7 +1621,7 @@ export async function mergeLabMarkers(
 
     const perDay = new Map<string, number>();
     const movedDays = new Set<string>();
-    for (const row of moving.rows as { entry_date: string }[]) {
+    for (const row of moving.rows) {
       perDay.set(row.entry_date, (perDay.get(row.entry_date) ?? 0) + 1);
       movedDays.add(row.entry_date);
     }
@@ -1609,6 +1660,26 @@ export async function mergeLabMarkers(
         target.custom_marker_id ?? null,
         actor,
       ]
+    );
+
+    // A unit equivalence can belong to the source marker alone (e.g. sodium).
+    // Keep the original report intact when its tiers no longer apply.
+    await writeLabRanges(
+      client,
+      userId,
+      moving.rows
+        .filter(
+          (row) =>
+            row.range_unit !== null &&
+            (!row.numeric ||
+              !sameLabRangeUnit(row.unit, row.range_unit, row.marker_key) ||
+              !sameLabRangeUnit(row.unit, row.range_unit, target.marker_key))
+        )
+        .map((row) => ({
+          result_id: row.id,
+          current_ranges: null,
+          original_ranges: null,
+        }))
     );
 
     // A merge can touch several rows of one report. Invalidate its editor once.

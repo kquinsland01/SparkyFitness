@@ -15,6 +15,7 @@ import {
   MAX_CALORIE_SAFETY_FLOOR,
   MIN_CALORIE_SAFETY_FLOOR,
   NUTRI_SCORE_CATEGORIES,
+  labRangeSnapshotSchema,
   labReportSummarySchema,
   updateLabReportBodySchema,
   deleteLabReportBodySchema,
@@ -347,12 +348,25 @@ const options = {
           target: 'openapi-3.0',
           io: 'output',
         }),
+        NullableLabRangeSnapshot: {
+          ...z.toJSONSchema(labRangeSnapshotSchema, {
+            target: 'openapi-3.0',
+            io: 'input',
+          }),
+          nullable: true,
+        },
         LabResult: {
           type: 'object',
           additionalProperties: false,
           properties: {
             id: { type: 'string', format: 'uuid' },
             user_id: { type: 'string', format: 'uuid' },
+            ranges: {
+              $ref: '#/components/schemas/NullableLabRangeSnapshot',
+            },
+            original_ranges: {
+              $ref: '#/components/schemas/NullableLabRangeSnapshot',
+            },
             marker_key: {
               type: 'string',
               nullable: true,
@@ -608,6 +622,9 @@ const options = {
                 ],
                 properties: {
                   marker_key: { type: 'string', nullable: true },
+                  ranges: {
+                    $ref: '#/components/schemas/NullableLabRangeSnapshot',
+                  },
                   custom_marker_id: {
                     type: 'string',
                     format: 'uuid',
