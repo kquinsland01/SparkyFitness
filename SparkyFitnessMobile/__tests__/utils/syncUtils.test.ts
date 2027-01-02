@@ -373,3 +373,13 @@ describe('buildBackgroundWindows invalid cursor (PR #2218 review)', () => {
     expect(windows.clampedFrom).toBeUndefined();
   });
 });
+
+test('the extra Android sleep overlap cannot exceed the background limit', () => {
+  const now = new Date(2026, 0, 22, 12);
+  const floor = new Date(
+    now.getTime() - MAX_BACKGROUND_LOOKBACK_DAYS * 86400000
+  );
+  const cursor = new Date(floor.getTime() + 8 * 3600000);
+  const windows = buildBackgroundWindows(cursor.toISOString(), now, 'android');
+  expect(getRawReadStart({ id: 'sleepSession' }, windows)).toEqual(floor);
+});
