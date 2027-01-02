@@ -3,7 +3,14 @@ import '@testing-library/jest-dom';
 import { parseLabRanges } from '@workspace/shared';
 import LabRangeBar from '@/pages/Labs/LabRangeBar';
 import LabRangeFields from '@/pages/Labs/LabRangeFields';
-import { prepareRow, savedRow } from '@/pages/Labs/labReportDraft';
+import {
+  chooseReportMarker,
+  newRow,
+  rangeLabels,
+  type ReportRow,
+  prepareRow,
+  savedRow,
+} from '@/pages/Labs/labReportDraft';
 import { result } from './labsTestKit';
 
 jest.mock('react-i18next', () =>
@@ -77,6 +84,52 @@ it('restores only the selected row and prevents carrying the ranges to another u
   expect(
     screen.getByRole('button', { name: 'Restore original ranges' })
   ).toBeDisabled();
+});
+
+it('keeps entered ranges on reselect and clears them when the marker changes', () => {
+  const row: ReportRow = {
+    ...newRow(),
+    marker: { kind: 'builtin', key: 'hdl', name: 'HDL' },
+    changingMarker: true,
+    unit,
+    value: '62',
+    bands: rangeLabels(ranges),
+    bandsUnit: unit,
+  };
+  const reselect = chooseReportMarker(
+    row,
+    { kind: 'builtin', key: 'hdl', name: 'HDL' },
+    [],
+    null
+  );
+  expect(prepareRow({ ...row, ...reselect }).result?.ranges).toEqual(ranges);
+  const change = chooseReportMarker(
+    row,
+    { kind: 'builtin', key: 'ldl', name: 'LDL' },
+    [],
+    null
+  );
+  expect(prepareRow({ ...row, ...change }).result).toMatchObject({
+    marker_key: 'ldl',
+    unit,
+    value_numeric: 62,
+  });
+  expect(prepareRow({ ...row, ...change }).result).not.toHaveProperty('ranges');
+});
+
+it('prompts for a unit before enabling the first range', () => {
+  const row = savedRow(result({ unit: '  ' }), [], {});
+  const change = jest.fn();
+  const { rerender } = render(<LabRangeFields row={row} change={change} />);
+  fireEvent.click(screen.getByText('Report ranges (optional)'));
+  expect(screen.getByLabelText('Good')).toBeDisabled();
+  expect(screen.getByText(/Enter the unit/)).toBeInTheDocument();
+  rerender(<LabRangeFields row={{ ...row, unit }} change={change} />);
+  expect(screen.getByLabelText('Good')).toBeEnabled();
+  fireEvent.change(screen.getByLabelText('Good'), { target: { value: '4' } });
+  expect(change).toHaveBeenCalledWith(
+    expect.objectContaining({ bandsUnit: unit })
+  );
 });
 
 it('lists the supplied ranges for a qualified bound without plotting or classifying it', () => {

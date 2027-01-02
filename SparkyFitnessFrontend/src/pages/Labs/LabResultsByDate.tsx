@@ -183,6 +183,7 @@ const LabResultsByDate = ({
                     {result.ranges && (
                       <div className="w-full">
                         <LabRangeBar
+                          markerKey={result.marker_key}
                           qualified={!!result.value_text}
                           value={result.value_numeric}
                           unit={result.unit}

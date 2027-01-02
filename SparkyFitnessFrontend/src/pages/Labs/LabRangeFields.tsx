@@ -23,6 +23,7 @@ export default function LabRangeFields({
   );
   const [expanded, setExpanded] = useState(!!(present || original));
   if (row.text && !present) return null;
+  const missingUnit = !row.unit.trim();
   const incompatible =
     present &&
     (row.text || !sameLabRangeUnit(row.unit, row.bandsUnit, markerKey));
@@ -45,10 +46,15 @@ export default function LabRangeFields({
       ) : (
         <>
           <p className="text-xs text-muted-foreground">
-            {t(
-              'labs.report.rangeHint',
-              'Enter only ranges on the report, such as 40–70 or < 90. Leave missing ranges blank.'
-            )}
+            {missingUnit
+              ? t(
+                  'labs.report.rangeUnit',
+                  'Enter the unit shown on the report before adding ranges.'
+                )
+              : t(
+                  'labs.report.rangeHint',
+                  'Enter only ranges on the report, such as 40–70 or < 90. Leave missing ranges blank.'
+                )}
           </p>
           <div className="grid gap-3 sm:grid-cols-3">
             {LAB_TIERS.map((tier) => (
@@ -56,6 +62,7 @@ export default function LabRangeFields({
                 {labels[tier]}
                 <Input
                   value={row.bands[tier]}
+                  disabled={missingUnit}
                   maxLength={120}
                   onChange={(event) =>
                     change({

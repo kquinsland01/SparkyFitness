@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   LAB_MARKER_PRESETS,
+  sameLabRangeUnit,
   labRangeForUnit,
   resolveLabMarkerAlias,
   labMarkerAliasLookups,
@@ -148,6 +149,10 @@ const LabResultDialog = ({
   const [date, setDate] = useState(result?.entry_date ?? todayInZone(timezone));
   const [value, setValue] = useState(text(result?.value_numeric));
   const [unit, setUnit] = useState(result?.unit ?? initial.seed?.unit ?? '');
+  const [clearRanges, setClearRanges] = useState(false);
+  const losesRanges =
+    result?.ranges &&
+    !sameLabRangeUnit(unit, result.ranges.unit, result.marker_key);
   // An unknown unit can be filled in without losing the report's bounds.
   // Changing a known unit hides incompatible bounds before submission.
   const [bounds, setBounds] = useState(() => ({
@@ -388,7 +393,10 @@ const LabResultDialog = ({
                   <Input
                     id="lab-unit"
                     value={unit}
-                    onChange={(e) => setUnit(e.target.value)}
+                    onChange={(e) => {
+                      setClearRanges(false);
+                      setUnit(e.target.value);
+                    }}
                     onBlur={() => {
                       if (
                         !bounds.unit.trim() &&
@@ -422,6 +430,19 @@ const LabResultDialog = ({
                     'The date and lab are shared by all measurements in this manual report. You can’t change them here.'
                   )}
                 </p>
+              )}
+              {losesRanges && (
+                <Label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={clearRanges}
+                    onChange={(event) => setClearRanges(event.target.checked)}
+                  />
+                  {t(
+                    'labs.report.confirmClear',
+                    'Clear the current Optimal, Good and Fair ranges when saving this unit change.'
+                  )}
+                </Label>
               )}
               <LabUnitNotice
                 marker={picked}
@@ -500,7 +521,12 @@ const LabResultDialog = ({
           </Button>
           <Button
             onClick={submit}
-            disabled={busy || stale || (!picked && !result)}
+            disabled={
+              busy ||
+              stale ||
+              (losesRanges && !clearRanges) ||
+              (!picked && !result)
+            }
           >
             {busy ? t('common.saving', 'Saving...') : t('common.save', 'Save')}
           </Button>

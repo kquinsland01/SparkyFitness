@@ -551,7 +551,7 @@ const ProfileLabs = ({
                           'Could not load your lab results.'
                         )}
                       </p>
-                    ) : !points.length && notPlotted ? null : (
+                    ) : !points.length && results.length ? null : (
                       <LabMarkerChart
                         points={points}
                         unit={chartUnit}

@@ -239,7 +239,10 @@ const LabMarkerMergeDialog = ({
                 </p>
               )}
               <p className="font-medium">
-                {t('labs.merge.cannotUndo', 'This cannot be undone.')}
+                {t(
+                  'labs.merge.cannotUndo',
+                  'Report ranges with incompatible units will be cleared. This cannot be undone.'
+                )}
               </p>
             </div>
           )}
