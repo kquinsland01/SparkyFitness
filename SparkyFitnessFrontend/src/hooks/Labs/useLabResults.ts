@@ -264,11 +264,16 @@ export const useScanLabReport = (owner: string) =>
 
 /**
  * Whether a failed save may still have been stored: a network error, a timeout
- * or a server error can come after the server committed. A 4xx answer means
- * the request was refused and nothing was saved.
+ * or a server error can come after the server committed. Only a definitive
+ * refusal on the first attempt leaves the draft editable.
  */
 export const saveMayHaveLanded = (error: unknown): boolean =>
-  !(error instanceof HttpApiError && error.status >= 400 && error.status < 500);
+  !(
+    error instanceof HttpApiError &&
+    error.status >= 400 &&
+    error.status !== 408 &&
+    error.status < 500
+  );
 
 export const useImportLabReport = (owner: string) => {
   const queryClient = useQueryClient();
@@ -276,12 +281,8 @@ export const useImportLabReport = (owner: string) => {
     mutationFn: (body: ImportLabReportBody) =>
       labApi.importLabReport(body, owner),
     onSuccess: () => invalidateLabs(queryClient),
-    meta: {
-      errorMessage: i18n.t(
-        'labs.import.saveFailed',
-        'Could not save the report. Nothing was saved.'
-      ),
-    },
+    // The dialog knows whether the user is still reviewing this report.
+    meta: { silentError: true },
   });
 };
 

@@ -161,7 +161,7 @@ export function updateLabReport(
         (row.custom_marker_name || !row.explicit_marker)
     )
       ? await loadAliasLookups(client, userId)
-      : [];
+      : undefined;
     for (const { row, position, checkMarkerChoice } of orderedRows(
       data.results
     )) {

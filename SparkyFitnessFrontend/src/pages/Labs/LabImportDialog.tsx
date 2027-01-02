@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   labImportBody,
@@ -77,6 +77,13 @@ const LabImportDialog = ({
   // Each picked file gets a number; a read or scan that finishes after a newer
   // pick (or a reset) is ignored, so its rows never replace the newer report's.
   const selection = useRef(0);
+  // Profile and permission changes unmount the dialog without calling close.
+  useLayoutEffect(
+    () => () => {
+      selection.current += 1;
+    },
+    [owner]
+  );
 
   const [results, setResults] = useState<LabReportScanResult[] | null>(null);
   // Marker, unit and range corrections made in the review, by row key.
@@ -190,6 +197,7 @@ const LabImportDialog = ({
         document,
         mimeType,
       });
+      if (stale()) return;
       // Read the merged and renamed names now: the lists this render had when
       // the file was picked may not have loaded yet. A failed read gives none.
       const [aliasList, nameList] = await Promise.all([
@@ -235,7 +243,7 @@ const LabImportDialog = ({
         setFileError(detail ? `${message} ${detail}` : message);
       }
     } finally {
-      if (fileInput.current) fileInput.current.value = '';
+      if (!stale() && fileInput.current) fileInput.current.value = '';
     }
   };
 
@@ -266,6 +274,7 @@ const LabImportDialog = ({
     const id = selection.current;
     try {
       const saved = await importReport.mutateAsync(body);
+      if (id !== selection.current) return;
       toast({
         title: t('labs.import.saved', {
           count: saved.results.length,
@@ -273,15 +282,21 @@ const LabImportDialog = ({
           defaultValue_other: 'Saved {{count}} results',
         }),
       });
-      // A different report picked while this one was saving stays on screen.
-      if (id === selection.current) close(false);
+      close(false);
     } catch (error) {
-      // The mutation's toast reports it; the review stays for another try. A
-      // different report picked while this one was saving is not locked.
-      if (saveMayHaveLanded(error) && id === selection.current) {
+      if (id !== selection.current) return;
+      if (locked || saveMayHaveLanded(error)) {
         setSentBody(body);
         setSentRows(rows);
         setLocked(true);
+      } else {
+        toast({
+          title: t(
+            'labs.import.saveFailed',
+            'Could not save the report. Nothing was saved.'
+          ),
+          variant: 'destructive',
+        });
       }
     }
   };

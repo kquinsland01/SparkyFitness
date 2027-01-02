@@ -4,6 +4,7 @@ import {
 } from '@/api/ClinicalRecords/clinicalRecordsApi';
 import { getProfileData } from '@/api/Settings/profileService';
 import {
+  importLabReport,
   saveLabReport,
   deleteLabReport,
   scanLabReport,
@@ -35,6 +36,23 @@ beforeEach(() => {
   mockApiCall.mockReset();
 });
 afterEach(() => jest.useRealTimers());
+
+it('leaves import save errors to the active profile and review', async () => {
+  await importLabReport(
+    {
+      entry_date: '2026-02-01',
+      results: [{ marker_key: 'hdl', unit: 'mg/dL', value_numeric: 62 }],
+    },
+    'owner'
+  );
+  expect(mockApiCall).toHaveBeenCalledWith(
+    '/v2/lab-results/imports',
+    expect.objectContaining({
+      headers: { 'x-on-behalf-of-user-id': 'owner' },
+      suppressErrorToast: true,
+    })
+  );
+});
 
 it('polls the job until the report is done', async () => {
   mockApiCall

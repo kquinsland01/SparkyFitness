@@ -278,6 +278,7 @@ export const importLabReport = (
 ): Promise<ImportLabReportResponse> =>
   apiCall('/v2/lab-results/imports', {
     headers: forProfile(owner),
+    suppressErrorToast: true,
     method: 'POST',
     body,
   });

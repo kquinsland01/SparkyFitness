@@ -300,11 +300,67 @@ describe.runIf(hasTestDatabase())('lab report history', () => {
       expect((await save(false)).results[0]?.custom_marker_id).toBe(
         recreated.custom_marker_id
       );
+      custom.custom_marker_name = original;
+      expect((await save(false)).results[0]?.custom_marker_id).toBe(
+        recreated.custom_marker_id
+      );
+      expect(await labResults.listLabMarkers(user)).toHaveLength(1);
       await expect(
         labResults.setLabMarkerName(user, 'hdl', original)
       ).rejects.toMatchObject({ code: '23505' });
     }
   );
+
+  it('prefers exact names and refuses conflicting implicit Unicode matches', async () => {
+    const user = await owner();
+    const save = (name: string) =>
+      createLabReport(user, {
+        ...body(),
+        results: [{ custom_marker_name: name, value_numeric: 1, unit: '%' }],
+      });
+    const first = await labResults.createLabMarker(user, {
+      name: 'index a',
+      unit: '%',
+    });
+    const second = await labResults.createLabMarker(user, {
+      name: 'i\u0307ndex a',
+      unit: '%',
+    });
+    expect((await save(first.name)).results[0]?.custom_marker_id).toBe(
+      first.id
+    );
+    expect((await save(second.name)).results[0]?.custom_marker_id).toBe(
+      second.id
+    );
+    const { rows } = await db.query(
+      "SELECT lower('İndex A') = lower('index a') AS conflict"
+    );
+    if (rows[0].conflict) {
+      await expect(save('İndex A')).rejects.toThrow('Ambiguous custom marker');
+      expect(await listLabReports(user, list)).toHaveLength(2);
+    } else {
+      expect((await save('İndex A')).results[0]?.custom_marker_id).toBe(
+        second.id
+      );
+    }
+  });
+
+  it('reuses an implicit custom name within the same batch across Unicode spellings', async () => {
+    const user = await owner();
+    const saved = await createLabReport(user, {
+      ...body(),
+      results: ['İndex A', 'i\u0307ndex a'].map((custom_marker_name) => ({
+        custom_marker_name,
+        value_numeric: 1,
+        unit: '%',
+      })),
+    });
+    expect(saved.results[0]!.custom_marker_id).toBeTruthy();
+    expect(saved.results[1]!.custom_marker_id).toBe(
+      saved.results[0]!.custom_marker_id
+    );
+    expect(await labResults.listLabMarkers(user)).toHaveLength(1);
+  });
 
   it('retires only keyed empty reports, removes unkeyed empty reports and keeps live reports on upgrade', async () => {
     const user = await owner();
