@@ -41,7 +41,8 @@ async function processHealthChunk(
   userId: string,
   healthData: Record<string, Array<Record<string, unknown>>>,
   startDate: string,
-  endDate: string
+  endDate: string,
+  tz: string
 ) {
   const processedGarminHealthData = await processGarminHealthAndWellnessData(
     userId,
@@ -60,7 +61,10 @@ async function processHealthChunk(
           (await subtractPushedWater(userId, healthData.hydration)) ?? [],
       }
     : healthData;
-  const processedHealthData = parseGarminHealthMeasurements(measurementData);
+  const processedHealthData = parseGarminHealthMeasurements(
+    measurementData,
+    tz
+  );
 
   let measurementServiceResult = {};
   if (processedHealthData.length > 0) {
@@ -190,7 +194,8 @@ async function syncGarminData(
         userId,
         healthData.data,
         chunk.start,
-        chunk.end
+        chunk.end,
+        tz
       );
       totalProcessedHealth += healthChunkResult.processedEntries || 0;
       lastHealthResult = healthChunkResult;

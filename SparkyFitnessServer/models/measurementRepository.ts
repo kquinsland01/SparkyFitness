@@ -27,12 +27,13 @@ import foodRepository from './foodMisc.js';
 import preferenceRepository from './preferenceRepository.js';
 import {
   CHECK_IN_SOURCES_SQL,
+  canReplaceCheckIn,
+  type ReadingSource,
   getCheckInSourcesWithClient,
   getSourcePriorityWithClient,
   lockCheckInSourcesWithClient,
   recordCheckInSourcesWithClient,
   recordSeenSourcesWithClient,
-  WEIGHT_SOURCE_SQL,
   type CheckInSourceWrite,
 } from './measurementSourceRepository.js';
 // @ts-expect-error TS(7016): Could not find a declaration file for module 'pg-f... Remove this comment to see the full error message
@@ -164,9 +165,9 @@ function massFromFirstWeight(
  */
 function waterMassForReading(
   reading: Record<string, unknown>,
-  source: string,
+  { source, measuredAt }: ReadingSource,
   previous?: Record<string, unknown>,
-  previousSource?: string,
+  previousSource?: ReadingSource,
   dailyWeight: unknown = reading.weight === undefined
     ? previous?.weight
     : reading.weight
@@ -184,17 +185,20 @@ function waterMassForReading(
       ? (massFromFirstWeight(previous, dailyWeight) ?? null)
       : Number(previous.body_water_mass_kg);
   }
-  // Without a paired weight or a reading ID, a repeat of the same provider's
-  // percentage is indistinguishable from a retry. Keep the known conversion
-  // even if a manual edit has changed the day's weight in the meantime.
+  // Reuse an unpaired conversion on a retry, even after a weight edit.
+  // A different instant identifies a new reading. With two date-only
+  // readings we can only compare the provider and stored percentage.
   if (
     reading.weight === undefined &&
     previous?.body_water_mass_kg !== undefined &&
     previous.body_water_mass_kg !== null &&
     previous.body_water_percentage !== undefined &&
     previous.body_water_percentage !== null &&
-    previousSource &&
-    measurementSourceKey(previousSource) === measurementSourceKey(source) &&
+    source &&
+    previousSource?.source &&
+    previousSource.measuredAt?.getTime() === measuredAt?.getTime() &&
+    measurementSourceKey(previousSource.source) ===
+      measurementSourceKey(source) &&
     storedWaterPercentage.format(Number(previous.body_water_percentage)) ===
       storedWaterPercentage.format(Number(percentage))
   ) {
@@ -216,7 +220,7 @@ function checkInSourceWrites(
   checkInId: string,
   before: Record<string, unknown> | undefined,
   written: Record<string, unknown>,
-  sourceOf: (field: string) => string,
+  sourceOf: (field: string) => ReadingSource,
   suppliedWaterMass = false
 ): CheckInSourceWrite[] {
   return Object.entries(written).flatMap(
@@ -237,10 +241,10 @@ function checkInSourceWrites(
         suppliedWaterMass &&
         field === 'body_water_percentage' &&
         written.body_water_mass_kg !== before?.body_water_mass_kg;
-      const source = sourceOf(field);
-      if (unchanged && !changedMass && isUserOriginatedSource(source))
+      const reading = sourceOf(field);
+      if (unchanged && !changedMass && isUserOriginatedSource(reading.source))
         return [];
-      return [{ checkInId, field, source }];
+      return [{ checkInId, field, ...reading }];
     }
   );
 }
@@ -527,13 +531,22 @@ async function upsertCheckInMeasurementsWithClient(
   actingUserId: string,
   entryDate: string,
   measurements: DatabaseCheckInMeasurementsMutator,
-  source: string
+  source: string,
+  measuredAt?: Date
 ) {
   let query;
   let values;
   // Filter out 'id' from measurements to prevent it from being upserted into numeric columns
   const filteredMeasurements: Record<string, unknown> = { ...measurements };
   delete filteredMeasurements.id;
+  // An invalid early provider weight must not lock out valid readings.
+  const weight = Number(filteredMeasurements.weight);
+  if (
+    !isUserOriginatedSource(source) &&
+    (!Number.isFinite(weight) || weight <= 0)
+  ) {
+    delete filteredMeasurements.weight;
+  }
   // SECURITY: Whitelist allowed measurement columns to prevent SQL injection via dynamic keys
   const allowedKeys = Object.keys(filteredMeasurements).filter((key) => {
     if (!ALLOWED_CHECK_IN_COLUMNS.includes(key)) {
@@ -559,24 +572,23 @@ async function upsertCheckInMeasurementsWithClient(
     [userId, entryDate]
   );
   const existing = existingRecord.rows[0];
-  // With a source ranking, a value a higher source wrote stays; the other
-  // fields of this write still land.
+  // Even unranked syncs must check for manual edits and earlier weights.
   let measurementKeys = allowedKeys;
-  const providerWater =
-    allowedKeys.includes('body_water_percentage') &&
-    !isUserOriginatedSource(source);
-  const sources =
-    existing && (priority.length > 0 || providerWater)
-      ? (await getCheckInSourcesWithClient(client, [existing.id])).get(
-          existing.id
-        )
-      : undefined;
-  if (existing && priority.length > 0) {
+  const incoming = { source, measuredAt };
+  const checkSources = existing && !isUserOriginatedSource(source);
+  const sources = checkSources
+    ? (await getCheckInSourcesWithClient(client, [existing.id])).get(
+        existing.id
+      )
+    : undefined;
+  if (checkSources) {
     measurementKeys = allowedKeys.filter(
       (key) =>
         existing[key] === null ||
         existing[key] === undefined ||
-        canReplaceMeasurement(priority, sources?.[key], source)
+        (key === 'steps'
+          ? canReplaceMeasurement(priority, sources?.[key]?.source, source)
+          : canReplaceCheckIn(priority, key, sources?.[key], incoming))
     );
     if (measurementKeys.length === 0) {
       return existing;
@@ -585,7 +597,7 @@ async function upsertCheckInMeasurementsWithClient(
   const mass = measurementKeys.includes('body_water_percentage')
     ? waterMassForReading(
         filteredMeasurements,
-        source,
+        incoming,
         existing,
         sources?.body_water_percentage
       )
@@ -657,7 +669,7 @@ async function upsertCheckInMeasurementsWithClient(
         Object.fromEntries(
           measurementKeys.map((key) => [key, filteredMeasurements[key]])
         ),
-        () => source
+        () => incoming
       )
     );
   }
@@ -668,7 +680,8 @@ async function upsertCheckInMeasurements(
   actingUserId: string,
   entryDate: string,
   measurements: DatabaseCheckInMeasurementsMutator,
-  source: string
+  source: string,
+  measuredAt?: Date
 ) {
   const client = await getClient(actingUserId); // User-specific operation, using actingUserId for RLS context
   try {
@@ -679,7 +692,8 @@ async function upsertCheckInMeasurements(
       actingUserId,
       entryDate,
       measurements,
-      source
+      source,
+      measuredAt
     );
     await client.query('COMMIT');
     return row;
@@ -692,6 +706,7 @@ async function upsertCheckInMeasurements(
 }
 /** One record of a check-in batch. */
 export interface CheckInWrite {
+  measuredAt?: Date;
   entryDate: string;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   measurements: Record<string, any>;
@@ -710,39 +725,34 @@ export interface CheckInWrite {
  * The weight each day with a `fromWeight` record will keep: the stored one,
  * then the batch's in order, as the write itself decides. Read under the lock.
  */
-async function getKeptWeightsWithClient(
-  client: PoolClient,
-  userId: string,
+function getKeptWeights(
   entries: CheckInWrite[],
-  priority: string[]
-): Promise<Map<string, { weight: number; source: string | null }>> {
-  const kept = new Map<string, { weight: number; source: string | null }>();
+  priority: string[],
+  existing: Map<string, { id: string; weight: unknown }>,
+  recorded: Map<string, Record<string, ReadingSource>>
+) {
+  const kept = new Map<string, ReadingSource & { weight: number }>();
   const dates = new Set(
     entries.filter((entry) => entry.fromWeight).map((entry) => entry.entryDate)
   );
   if (dates.size === 0) return kept;
-  const stored = await client.query<{
-    entry_date: string;
-    weight: string;
-    source: string | null;
-  }>(
-    `SELECT entry_date, weight, ${WEIGHT_SOURCE_SQL}
-     FROM check_in_measurements
-     WHERE user_id = $1 AND entry_date = ANY($2::date[]) AND weight > 0`,
-    [userId, [...dates]]
-  );
-  for (const row of stored.rows) {
-    kept.set(String(row.entry_date), {
+  for (const day of dates) {
+    const row = existing.get(day);
+    if (!row || !(Number(row.weight) > 0)) continue;
+    kept.set(day, {
       weight: Number(row.weight),
-      source: row.source,
+      source: null,
+      ...recorded.get(row.id)?.weight,
     });
   }
-  for (const { entryDate, measurements, source } of entries) {
+  for (const { entryDate, measurements, source, measuredAt } of entries) {
     const weight = Number(measurements?.weight);
     if (!dates.has(entryDate) || !(weight > 0)) continue;
     const current = kept.get(entryDate);
-    if (!current || canReplaceMeasurement(priority, current.source, source)) {
-      kept.set(entryDate, { weight, source });
+    if (
+      canReplaceCheckIn(priority, 'weight', current, { source, measuredAt })
+    ) {
+      kept.set(entryDate, { weight, source, measuredAt });
     }
   }
   return kept;
@@ -752,15 +762,15 @@ async function getKeptWeightsWithClient(
  * Batch counterpart of upsertCheckInMeasurements/upsertStepData for health-data
  * ingestion: one client + one transaction for the whole batch instead of one
  * client per record. Same-date measurement objects are merged with
- * the highest step total and the last eligible value for other fields.
+ * the highest step total and earliest equally ranked timed weight.
  * This matches sequential per-record upserts. Identity handling mirrors the per-record
  * functions: getClient(actingUserId) for RLS context, rows target userId, and
  * actingUserId stamps the audit columns.
  *
  * Returns the written DB row for each input entry (same-date entries share
  * their merged row; entries with no allowed columns get null, matching
- * upsertCheckInMeasurements). With a source ranking, an entry whose values all
- * lost to a higher source also gets null; `steps` stays max-wins and is never
+ * upsertCheckInMeasurements). An entry that lost every field to source
+ * priority or an earlier weight gets null. Steps stay max-wins and are never
  * ranked.
  */
 async function bulkUpsertCheckInMeasurements(
@@ -773,6 +783,17 @@ async function bulkUpsertCheckInMeasurements(
   if (!entries || entries.length === 0) {
     return [];
   }
+  if (
+    !entries.some(
+      ({ measurements, fromWeight }) =>
+        fromWeight ||
+        Object.keys(measurements).some((key) =>
+          ALLOWED_CHECK_IN_COLUMNS.includes(key)
+        )
+    )
+  ) {
+    return entries.map(() => null);
+  }
   const client = await getClient(actingUserId); // User-specific operation, using actingUserId for RLS context
   try {
     await client.query('BEGIN');
@@ -780,26 +801,58 @@ async function bulkUpsertCheckInMeasurements(
     // source, so it must still be current when the write lands.
     await lockCheckInSourcesWithClient(client, userId);
     const priority = await getSourcePriorityWithClient(client, userId);
-    const keptWeights = await getKeptWeightsWithClient(
+    const existing = await client.query(
+      'SELECT * FROM check_in_measurements WHERE user_id = $1 AND entry_date = ANY($2::date[])',
+      [userId, [...new Set(entries.map((e) => e.entryDate))]]
+    );
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const existingByDate = new Map<string, any>(
+      // entry_date comes back as a YYYY-MM-DD string (poolManager DATE parser)
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      existing.rows.map((row: any) => [String(row.entry_date), row])
+    );
+    const recorded = await getCheckInSourcesWithClient(
       client,
-      userId,
+      existing.rows.map((row: { id: string }) => row.id)
+    );
+    const keptWeights = getKeptWeights(
       entries,
-      priority
+      priority,
+      existingByDate,
+      recorded
     );
     // Merge measurements per date, whitelisting
     // columns exactly as upsertCheckInMeasurements does.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const mergedByDate = new Map<string, Record<string, any>>();
-    const sourcesByDate = new Map<string, Record<string, string>>();
     const waterByDate = new Map<string, CheckInWrite>();
-    // The fields each entry brought that no higher source has won (so far).
-    const standingFields = entries.map(() => new Set<string>());
+    const sourcesByDate = new Map<string, Record<string, ReadingSource>>();
+    // Check against the final winners once. Scanning all earlier records for
+    // each new winner would make newest-first weight imports quadratic.
+    const submittedFields = entries.map((): string[] => []);
     const seenSources = new Set<string>();
     for (const [index, entry] of entries.entries()) {
-      const { entryDate, measurements, source, fromWeight } = entry;
+      const { entryDate, measurements, source, fromWeight, measuredAt } = entry;
+      const incoming = { source, measuredAt };
+      // A water-only retry can lack the original paired weight. Reusing
+      // today's winning weight would silently change the saved percentage.
+      const previous = existingByDate.get(entryDate);
+      const water = recorded.get(previous?.id)?.body_water_percentage;
+      const repeatedMass =
+        fromWeight &&
+        measuredAt &&
+        entry.bodyWaterMassKg !== undefined &&
+        water?.measuredAt?.getTime() === measuredAt.getTime() &&
+        water.source &&
+        measurementSourceKey(water.source) === measurementSourceKey(source) &&
+        previous?.body_water_percentage !== undefined &&
+        previous.body_water_percentage !== null &&
+        Number(previous.body_water_mass_kg) === entry.bodyWaterMassKg;
       const filteredMeasurements = {
         ...measurements,
-        ...fromWeight?.(keptWeights.get(entryDate)?.weight),
+        ...(repeatedMass
+          ? { body_water_percentage: Number(previous.body_water_percentage) }
+          : fromWeight?.(keptWeights.get(entryDate)?.weight)),
       };
       delete filteredMeasurements.id;
       const merged = mergedByDate.get(entryDate) ?? {};
@@ -815,26 +868,11 @@ async function bulkUpsertCheckInMeasurements(
         if (
           key !== 'steps' &&
           key in merged &&
-          !canReplaceMeasurement(priority, sources[key], source)
+          !canReplaceCheckIn(priority, key, sources[key], incoming)
         ) {
           continue;
         }
-        // A higher source displaces the earlier entries' values for the day,
-        // which then no longer count as written for them. A same-rank source
-        // only follows them, as the last write always has.
-        if (
-          key !== 'steps' &&
-          key in merged &&
-          priority.length > 0 &&
-          !canReplaceMeasurement(priority, source, sources[key])
-        ) {
-          for (let earlier = 0; earlier < index; earlier++) {
-            if (entries[earlier].entryDate === entryDate) {
-              standingFields[earlier].delete(key);
-            }
-          }
-        }
-        standingFields[index].add(key);
+        submittedFields[index].push(key);
         // Match sequential GREATEST updates, including keeping the first
         // source on a tie. Each valid step entry still gets the merged row.
         if (
@@ -849,7 +887,7 @@ async function bulkUpsertCheckInMeasurements(
         }
         if (key === 'body_water_percentage') waterByDate.set(entryDate, entry);
         merged[key] = filteredMeasurements[key];
-        sources[key] = source;
+        sources[key] = incoming;
       }
       mergedByDate.set(entryDate, merged);
       sourcesByDate.set(entryDate, sources);
@@ -861,28 +899,7 @@ async function bulkUpsertCheckInMeasurements(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const writtenByDate = new Map<string, any>();
     if (writableDates.length > 0) {
-      const existing = await client.query(
-        'SELECT * FROM check_in_measurements WHERE user_id = $1 AND entry_date = ANY($2::date[])',
-        [userId, writableDates]
-      );
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const existingByDate = new Map<string, any>(
-        // entry_date comes back as a YYYY-MM-DD string (poolManager DATE parser)
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        existing.rows.map((row: any) => [String(row.entry_date), row])
-      );
-      // Unranked syncs also need the previous water source to detect replays.
-      const sourceIds: string[] = [];
-      for (const [date, row] of existingByDate) {
-        if (
-          priority.length > 0 ||
-          (waterByDate.has(date) && row.body_water_mass_kg !== null)
-        ) {
-          sourceIds.push(row.id);
-        }
-      }
-      const recorded = await getCheckInSourcesWithClient(client, sourceIds);
-      if (priority.length > 0) {
+      if (existingByDate.size > 0) {
         for (const [date, row] of existingByDate) {
           const merged = mergedByDate.get(date);
           for (const key of Object.keys(merged ?? {})) {
@@ -890,18 +907,16 @@ async function bulkUpsertCheckInMeasurements(
               key === 'steps' ||
               row[key] === null ||
               row[key] === undefined ||
-              canReplaceMeasurement(
+              canReplaceCheckIn(
                 priority,
+                key,
                 recorded.get(row.id)?.[key],
-                sourcesByDate.get(date)?.[key]
+                sourcesByDate.get(date)![key]
               )
             ) {
               continue;
             }
             delete merged![key];
-            entries.forEach((entry, index) => {
-              if (entry.entryDate === date) standingFields[index].delete(key);
-            });
           }
         }
         writableDates = writableDates.filter(hasMeasurements);
@@ -922,7 +937,7 @@ async function bulkUpsertCheckInMeasurements(
           reading.bodyWaterMassKg ??
           waterMassForReading(
             reading.measurements,
-            reading.source,
+            reading,
             previous,
             recorded.get(previous?.id)?.body_water_percentage,
             values.weight
@@ -1053,11 +1068,16 @@ async function bulkUpsertCheckInMeasurements(
       await recordCheckInSourcesWithClient(client, userId, sourceWrites);
     }
     await client.query('COMMIT');
-    return entries.map(({ entryDate }, index) =>
-      standingFields[index].size > 0
-        ? (writtenByDate.get(entryDate) ?? null)
-        : null
-    );
+    return entries.map((entry, index) => {
+      const day = mergedByDate.get(entry.entryDate)!;
+      const sources = sourcesByDate.get(entry.entryDate)!;
+      const kept = submittedFields[index].some(
+        (key) =>
+          key === 'steps' ||
+          (key in day && canReplaceCheckIn(priority, key, sources[key], entry))
+      );
+      return kept ? (writtenByDate.get(entry.entryDate) ?? null) : null;
+    });
   } catch (error) {
     await client.query('ROLLBACK');
     throw error;
@@ -1198,7 +1218,7 @@ async function updateCheckInMeasurements(
       if (!before.rows[0]) return null;
 
       const mass = fields.some(([key]) => key === 'body_water_percentage')
-        ? waterMassForReading(updateData, source, before.rows[0])
+        ? waterMassForReading(updateData, { source }, before.rows[0])
         : massFromFirstWeight(before.rows[0], updateData.weight);
       if (mass !== undefined) fields.push(['body_water_mass_kg', mass]);
       const assignments = fields.map(([key], i) => `${key} = $${i + 5}`);
@@ -1218,7 +1238,7 @@ async function updateCheckInMeasurements(
           row.id,
           before.rows[0],
           Object.fromEntries(fields),
-          () => source
+          () => ({ source })
         )
       );
       return row;

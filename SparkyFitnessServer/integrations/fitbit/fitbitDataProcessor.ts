@@ -1,3 +1,4 @@
+import { localMeasurementTime } from '../../utils/measurementTime.js';
 import measurementRepository from '../../models/measurementRepository.js';
 import exerciseEntryRepository from '../../models/exerciseEntry.js';
 import exerciseRepository from '../../models/exercise.js';
@@ -147,7 +148,8 @@ async function processFitbitWeight(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   createdByUserId: any,
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  data: any
+  data: any,
+  timezone = 'UTC'
 ) {
   if (!data || !data.weight || data.weight.length === 0) {
     log('info', `No Fitbit weight data to process for user ${userId}.`);
@@ -161,7 +163,8 @@ async function processFitbitWeight(
       createdByUserId,
       entryDate,
       { weight },
-      'Fitbit'
+      'Fitbit',
+      localMeasurementTime(entryDate, entry.time, timezone)
     );
     log(
       'info',
@@ -179,7 +182,8 @@ async function processFitbitBodyFat(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   createdByUserId: any,
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  data: any
+  data: any,
+  timezone = 'UTC'
 ) {
   if (!data || !data.fat || data.fat.length === 0) return;
   for (const entry of data.fat) {
@@ -191,7 +195,8 @@ async function processFitbitBodyFat(
         createdByUserId,
         entryDate,
         { body_fat_percentage: fat },
-        'Fitbit'
+        'Fitbit',
+        localMeasurementTime(entryDate, entry.time, timezone)
       );
       log(
         'info',

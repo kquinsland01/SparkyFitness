@@ -73,21 +73,25 @@ The list under the form holds your latest weight, body measurements and custom v
 
 | Time  | Weight | Body fat |
 | ----- | -----: | -------: |
-| 07:00 |  80 kg |      20% |
-| 18:00 |  82 kg |        — |
+| 07:00 |  80 kg |       — |
+| 18:00 |  82 kg |      19% |
 
-Your daily check-in can show the evening weight of 82 kg alongside the morning body fat reading of 20%. To see both weigh-ins, open your scale’s app.
-
-**Different sources.** When more than one app or device sends the same measurement, SparkyFitness keeps the last value to sync by default. To choose which source takes priority, open Settings in the web app and search for Rank sources.
+Your daily check-in can show the morning weight of 80 kg alongside the evening body fat reading of 19%. To see both weigh-ins, open your scale’s app.
 
 **Ranking cannot keep multiple readings from the same source or bring back a value that was overwritten.**
 
-| Control          | What it does                                                                                 |
-| ---------------- | -------------------------------------------------------------------------------------------- |
-| **Rank sources** | Turns the ranking on or off. Off keeps the last value to sync                                |
-| Arrows           | Move a source up or down. A lower source no longer replaces a higher one's value for the day |
+**Your entries.** A body measurement you enter or change yourself takes priority over a sync. Saving a value unchanged keeps its original source.
 
-The card appears once two sources have sent body measurements or daily Active Calories, even if one has since replaced the other's values. With ranking on, a value you enter or change yourself always comes first; with it off, a later sync can replace it. Saving a value without changing it does not make it yours: it keeps the source it had, so a sync from that source or a higher one can still replace it. A synced Active Calories total you edit keeps its source in the same way. Steps keep the day's highest total either way. The ranking applies from then on; values already stored do not change.
+**Synced weights.** Higher-ranked sources come first. Among equally ranked sources, the earliest measured weight wins, even if it arrives later. A timed weight takes priority over one without a time. If both times match or neither is known, the last sync wins. Other body measurements keep the last value at the same rank.
+
+Once two sources have sent body measurements or daily Active Calories, open Settings in the web app and search for **Rank sources**.
+
+| Control | What it does |
+| --- | --- |
+| **Rank sources** | Turn on to prefer some sources. With ranking off, all synced sources have equal priority. |
+| Arrows | Move a source up or down. A lower source cannot replace a higher source’s value for the day. |
+
+Changes apply to future syncs. Steps always keep the highest daily total. For daily Active Calories, your edits take priority only with ranking on.
 
 In **Reports → Measurements**, hover over a chart to see where a value came from. Values saved before sources were recorded show none.
 

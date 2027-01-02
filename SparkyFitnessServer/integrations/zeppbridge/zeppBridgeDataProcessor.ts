@@ -4,6 +4,7 @@
  * Oura, Intervals.icu and Garmin processors use, so nothing here owns its own
  * tables. Re-syncing a range is safe: every write updates in place.
  */
+import { measurementTime } from '../../utils/measurementTime.js';
 import { log } from '../../config/logging.js';
 import { withTransaction } from '../../db/clientScope.js';
 import exerciseRepository from '../../models/exercise.js';
@@ -468,8 +469,9 @@ async function processMetrics(
   });
 
   // Daily values that arrive as timestamped samples, one per person's day:
-  // the latest reading wins. A real daily metric for the same day overrides it.
-  const latestSample = new Map<
+  // Prefer the earliest measured weight over a daily summary. Other
+  // fields keep the latest sample unless an explicit daily metric exists.
+  const selectedSample = new Map<
     string,
     { ms: number; metric: ZeppBridgeDailyMetric }
   >();
@@ -477,13 +479,34 @@ async function processMetrics(
     if (!CHECK_IN_METRICS[s.metric] && !DAILY_FIELD_METRICS.has(s.metric)) {
       continue;
     }
-    const at = new Date(s.timestamp);
-    if (Number.isNaN(at.getTime()) || !Number.isFinite(s.value)) continue;
+    if (!Number.isFinite(s.value) || (s.metric === 'weight' && s.value <= 0))
+      continue;
+    if (s.metric === 'weight' && isDayString(s.timestamp)) {
+      daily.push({
+        record_type: 'daily_metric',
+        source: s.source,
+        date: s.timestamp,
+        metric: s.metric,
+        value: s.value,
+        unit: s.unit,
+      });
+      continue;
+    }
+    const at =
+      s.metric === 'weight'
+        ? measurementTime(s.timestamp)
+        : new Date(s.timestamp);
+    if (!at || Number.isNaN(at.getTime())) continue;
     const date = instantToDay(at, timezone);
     const key = `${date}|${s.metric}`;
-    const previous = latestSample.get(key);
-    if (!previous || at.getTime() > previous.ms) {
-      latestSample.set(key, {
+    const previous = selectedSample.get(key);
+    if (
+      !previous ||
+      (s.metric === 'weight'
+        ? at.getTime() <= previous.ms
+        : at.getTime() > previous.ms)
+    ) {
+      selectedSample.set(key, {
         ms: at.getTime(),
         metric: {
           record_type: 'daily_metric',
@@ -497,7 +520,7 @@ async function processMetrics(
     }
   }
   const dailyValues = [
-    ...[...latestSample.values()].map((v) => v.metric),
+    ...[...selectedSample.values()].map((v) => v.metric),
     ...daily,
   ];
 
@@ -506,9 +529,14 @@ async function processMetrics(
   for (const m of dailyValues) {
     const target = CHECK_IN_METRICS[m.metric];
     if (!target) continue;
+    const sample = selectedSample.get(`${m.date}|${m.metric}`);
+    if (m.metric === 'weight' && sample && sample.metric !== m) continue;
     days.add(m.date);
     checkInByKey.set(`${target.type}|${m.date}`, {
       type: target.type,
+      ...(sample?.metric === m && {
+        timestamp: new Date(sample.ms).toISOString(),
+      }),
       value: m.value,
       date: m.date,
       source: ZEPPBRIDGE_SOURCE,

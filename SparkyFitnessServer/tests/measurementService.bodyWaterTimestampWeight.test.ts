@@ -84,23 +84,23 @@ describe('processHealthData body water mass timestamped weight pairing (#4701)',
     source: 'Health Connect',
   };
 
-  const eveningWeight = {
+  const earlierWeight = {
     type: 'weight',
     value: 82,
     date: '2026-08-03',
-    timestamp: '2026-08-03T18:20:00Z',
+    timestamp: '2026-08-03T06:20:00Z',
     source: 'Health Connect',
   };
 
-  it('computes 50% body water for [morning, water, evening] while keeping evening daily weight', async () => {
+  it('pairs the water even when the earliest weight arrives last', async () => {
     const result = await measurementService.processHealthData(
-      [morningWeight, morningWater, eveningWeight],
+      [morningWeight, morningWater, earlierWeight],
       userId,
       actingUserId
     );
 
     expect(result.errors).toEqual([]);
-    expect(result.skipped).toEqual([]);
+    expect(result.skipped).toHaveLength(1);
     expect(parseInsertedColumnsAndValues()).toEqual({
       weight: 82,
       body_water_mass_kg: 40,
@@ -108,17 +108,17 @@ describe('processHealthData body water mass timestamped weight pairing (#4701)',
     });
   });
 
-  it('computes 50% body water for [evening, morning, water] while keeping last daily weight', async () => {
+  it('pairs the water even when the earliest weight arrives first', async () => {
     const result = await measurementService.processHealthData(
-      [eveningWeight, morningWeight, morningWater],
+      [earlierWeight, morningWeight, morningWater],
       userId,
       actingUserId
     );
 
     expect(result.errors).toEqual([]);
-    expect(result.skipped).toEqual([]);
+    expect(result.skipped).toHaveLength(1);
     expect(parseInsertedColumnsAndValues()).toEqual({
-      weight: 80,
+      weight: 82,
       body_water_mass_kg: 40,
       body_water_percentage: 50,
     });
@@ -135,7 +135,7 @@ describe('processHealthData body water mass timestamped weight pairing (#4701)',
           ...morningWeight,
           timestamp: '2026-08-03T07:10:00.000Z',
         },
-        eveningWeight,
+        earlierWeight,
       ],
       userId,
       actingUserId
@@ -157,7 +157,7 @@ describe('processHealthData body water mass timestamped weight pairing (#4701)',
           ...morningWater,
           timestamp: '2026-08-03T07:15:00Z',
         },
-        eveningWeight,
+        earlierWeight,
       ],
       userId,
       actingUserId
@@ -179,7 +179,7 @@ describe('processHealthData body water mass timestamped weight pairing (#4701)',
           source: 'Fitbit',
         },
         morningWater,
-        eveningWeight,
+        earlierWeight,
       ],
       userId,
       actingUserId
@@ -203,7 +203,7 @@ describe('processHealthData body water mass timestamped weight pairing (#4701)',
         },
         morningWeight,
         morningWater,
-        eveningWeight,
+        earlierWeight,
       ],
       userId,
       actingUserId
@@ -226,7 +226,7 @@ describe('processHealthData body water mass timestamped weight pairing (#4701)',
           value: 84,
         },
         morningWater,
-        eveningWeight,
+        earlierWeight,
       ],
       userId,
       actingUserId
@@ -255,7 +255,7 @@ describe('processHealthData body water mass timestamped weight pairing (#4701)',
           date: '2026-08-03',
           source: 'Health Connect',
         },
-        eveningWeight,
+        earlierWeight,
       ],
       userId,
       actingUserId
@@ -269,7 +269,7 @@ describe('processHealthData body water mass timestamped weight pairing (#4701)',
     });
   });
 
-  it('rejects body water mass exceeding its matched timestamped weight even when a later weight is larger', async () => {
+  it('rejects body water mass exceeding its matched timestamped weight even when the earliest weight is larger', async () => {
     const result = await measurementService.processHealthData(
       [
         morningWeight,
@@ -278,7 +278,7 @@ describe('processHealthData body water mass timestamped weight pairing (#4701)',
           value: 81,
         },
         {
-          ...eveningWeight,
+          ...earlierWeight,
           value: 85,
         },
       ],

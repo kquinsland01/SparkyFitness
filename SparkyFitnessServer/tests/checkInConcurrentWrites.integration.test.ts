@@ -114,6 +114,191 @@ describe.runIf(RUN)('overlapping check-in writes for one day', () => {
     await endPool();
   });
 
+  it.each([
+    ['2026-09-01', false, false],
+    ['2026-09-02', true, false],
+    ['2026-09-03', false, true],
+    ['2026-09-04', true, true],
+  ] as const)(
+    'keeps the earliest instant on %s (reversed %s, separate syncs %s)',
+    async (date, reverse, split) => {
+      const readings = [
+        {
+          date,
+          type: 'weight',
+          source: 'Health Connect',
+          value: 80,
+          timestamp: date + 'T07:00:00-07:00',
+        },
+        {
+          date,
+          type: 'weight',
+          source: 'Health Connect',
+          value: 82,
+          timestamp: date + 'T16:00:00Z',
+        },
+      ];
+      if (reverse) readings.reverse();
+      for (const batch of split ? readings.map((r) => [r]) : [readings]) {
+        const result = await processHealthData(batch, userId, userId);
+        expect(result.errors).toEqual([]);
+      }
+      const [row] =
+        await measurementRepository.getCheckInMeasurementsByDateRange(
+          userId,
+          date,
+          date
+        );
+      expect(Number(row.weight)).toBe(80);
+      expect(new Date(row.measured_at.weight).toISOString()).toBe(
+        date + 'T14:00:00.000Z'
+      );
+      expect(row.sources.weight).toBe('Health Connect');
+    }
+  );
+
+  it('preserves time on form echoes, accepts corrections and protects edits without a ranking', async () => {
+    const date = '2026-09-05';
+    const time = new Date(date + 'T11:00:00Z');
+    const write = (weight: number, source: string, measuredAt?: Date) =>
+      measurementRepository.upsertCheckInMeasurements(
+        userId,
+        userId,
+        date,
+        { weight },
+        source,
+        measuredAt
+      );
+    const read = async () =>
+      (
+        await measurementRepository.getCheckInMeasurementsByDateRange(
+          userId,
+          date,
+          date
+        )
+      )[0];
+    await write(0, 'Withings', new Date(date + 'T05:00:00Z'));
+    await write(75, 'Withings');
+    await write(80, 'Withings', time);
+    await write(81, 'Withings', time);
+    await write(79, 'Withings');
+    await write(82, 'Withings', new Date(date + 'T13:00:00Z'));
+    await write(81, 'manual');
+    const unchanged = await read();
+    expect(Number(unchanged.weight)).toBe(81);
+    expect(new Date(unchanged.measured_at.weight)).toEqual(time);
+    expect(unchanged.sources.weight).toBe('Withings');
+    await write(77, 'manual');
+    await write(79, 'Withings', time);
+    await measurementRepository.bulkUpsertCheckInMeasurements(userId, userId, [
+      {
+        entryDate: date,
+        measurements: { weight: 86, body_fat_percentage: 22 },
+        source: 'Fitbit',
+        measuredAt: time,
+      },
+    ]);
+    const edited = await read();
+    expect(Number(edited.weight)).toBe(77);
+    expect(edited.sources.weight).toBe('manual');
+    expect(edited.measured_at.weight).toBeUndefined();
+    expect(new Date(edited.measured_at.body_fat_percentage)).toEqual(time);
+  });
+
+  it('uses the same winner when deriving water from weight under the lock', async () => {
+    const date = '2026-09-06';
+    await measurementRepository.upsertCheckInMeasurements(
+      userId,
+      userId,
+      date,
+      { weight: 80 },
+      'Withings',
+      new Date(date + 'T07:00:00Z')
+    );
+    await measurementRepository.bulkUpsertCheckInMeasurements(userId, userId, [
+      {
+        entryDate: date,
+        source: 'Withings',
+        measuredAt: new Date(date + 'T18:00:00Z'),
+        measurements: { weight: 82 },
+      },
+      {
+        entryDate: date,
+        source: 'Withings',
+        measurements: {},
+        fromWeight: (weight) => ({ body_water_percentage: 4000 / weight! }),
+      },
+    ]);
+    const [row] = await measurementRepository.getCheckInMeasurementsByDateRange(
+      userId,
+      date,
+      date
+    );
+    expect(Number(row.weight)).toBe(80);
+    expect(Number(row.body_water_percentage)).toBe(50);
+  });
+
+  it('applies ranking before time even across bulk and single writes', async () => {
+    const day = '2026-09-07';
+    await db.query(
+      `INSERT INTO public.user_preferences (user_id,measurement_source_priority) VALUES ($1,'{Withings,Fitbit}')
+    ON CONFLICT (user_id) DO UPDATE SET measurement_source_priority=EXCLUDED.measurement_source_priority`,
+      [userId]
+    );
+    try {
+      const early = new Date(day + 'T06:00:00Z');
+      await measurementRepository.upsertCheckInMeasurements(
+        userId,
+        userId,
+        day,
+        { weight: 78 },
+        'Fitbit',
+        early
+      );
+      await measurementRepository.bulkUpsertCheckInMeasurements(
+        userId,
+        userId,
+        [
+          {
+            entryDate: day,
+            source: 'Withings',
+            measurements: { weight: 82 },
+            measuredAt: new Date(day + 'T18:00:00Z'),
+          },
+          {
+            entryDate: day,
+            source: 'withings',
+            measurements: { weight: 80 },
+            measuredAt: new Date(day + 'T08:00:00Z'),
+          },
+        ]
+      );
+      await measurementRepository.upsertCheckInMeasurements(
+        userId,
+        userId,
+        day,
+        { weight: 78 },
+        'Fitbit',
+        early
+      );
+      const [row] =
+        await measurementRepository.getCheckInMeasurementsByDateRange(
+          userId,
+          day,
+          day
+        );
+      expect(Number(row.weight)).toBe(80);
+      expect(new Date(row.measured_at.weight).toISOString()).toBe(
+        day + 'T08:00:00.000Z'
+      );
+    } finally {
+      await db.query(
+        "UPDATE public.user_preferences SET measurement_source_priority = '{}' WHERE user_id = $1",
+        [userId]
+      );
+    }
+  });
+
   it('keeps the larger step total', async () => {
     await raceToInsert([
       () =>
@@ -604,7 +789,7 @@ describe.runIf(RUN)('overlapping check-in writes for one day', () => {
         date === first
           ? { body_water_percentage: 50 }
           : { weight: 80, body_water_percentage: 50 },
-        'manual'
+        'Garmin'
       );
     }
     // Old rows with both daily values and no known pairing stay unknown.
@@ -632,6 +817,41 @@ describe.runIf(RUN)('overlapping check-in writes for one day', () => {
       null,
       44,
     ]);
+  });
+
+  it('distinguishes an unpaired water replay from the same percentage measured later', async () => {
+    const date = '2026-11-14';
+    const morning = new Date(date + 'T07:00:00Z');
+    const evening = new Date(date + 'T18:00:00Z');
+    const weight = (value: number) =>
+      measurementRepository.upsertCheckInMeasurements(
+        userId,
+        userId,
+        date,
+        { weight: value },
+        'manual'
+      );
+    const water = { body_water_percentage: 50 };
+    await weight(80);
+    await measurementRepository.upsertCheckInMeasurements(
+      userId,
+      userId,
+      date,
+      water,
+      'Garmin',
+      morning
+    );
+    await weight(82);
+    const sync = async (measuredAt: Date) => {
+      const [row] = await measurementRepository.bulkUpsertCheckInMeasurements(
+        userId,
+        userId,
+        [{ entryDate: date, measurements: water, source: 'Garmin', measuredAt }]
+      );
+      return Number(row.body_water_mass_kg);
+    };
+    expect(await sync(morning)).toBe(40);
+    expect(await sync(evening)).toBe(41);
   });
 
   it('uses the saved weight for a later percentage edit and freezes the result', async () => {
@@ -900,7 +1120,7 @@ describe.runIf(RUN)('overlapping check-in writes for one day', () => {
     };
     const water = { ...reading, type: 'BodyWaterMass', value: 40 };
     const morning = { ...reading, type: 'weight', value: 80 };
-    const evening = { ...morning, value: 82, timestamp: date + 'T18:00:00Z' };
+    const earlier = { ...morning, value: 82, timestamp: date + 'T06:00:00Z' };
     const read = async () => {
       const [row] =
         await measurementRepository.getCheckInMeasurementsByDateRange(
@@ -910,23 +1130,37 @@ describe.runIf(RUN)('overlapping check-in writes for one day', () => {
         );
       return row;
     };
-    for (const [batch, dailyWeight] of [
-      [[morning, water, evening], 82],
-      [[evening, morning, water], 80],
-      [[water, morning, evening], 82],
+    for (const batch of [
+      [morning, water, earlier],
+      [earlier, morning, water],
+      [water, morning, earlier],
     ] as const) {
       const result = await processHealthData(batch, userId, userId);
       expect(result.errors).toEqual([]);
-      expect(await read()).toMatchObject({
-        weight: dailyWeight,
+      const row = await read();
+      expect(new Date(row.measured_at.weight).toISOString()).toBe(
+        date + 'T06:00:00.000Z'
+      );
+      expect(
+        new Date(row.measured_at.body_water_percentage).toISOString()
+      ).toBe(date + 'T07:00:00.000Z');
+      expect(row).toMatchObject({
+        weight: 82,
         body_water_percentage: 50,
         body_water_mass_kg: 40,
       });
     }
+    // The daily 82 kg is not the paired weight. A water-only replay
+    // must retain 50% even though 40 / 82 would give 48.78%.
+    await processHealthData([water], userId, userId);
+    expect(await read()).toMatchObject({
+      body_water_percentage: 50,
+      body_water_mass_kg: 40,
+    });
     // This would round to 100% at 80 kg and would fit the daily 82 kg.
     // Reject it against the unrounded pair and keep the valid reading.
     const invalid = await processHealthData(
-      [morning, { ...water, value: 80.001 }, evening],
+      [morning, { ...water, value: 80.001 }, earlier],
       userId,
       userId
     );

@@ -406,7 +406,8 @@ async function processWithingsMeasures(
         createdByUserId,
         entryDate,
         measurementsToUpsert,
-        'Withings'
+        'Withings',
+        new Date(timestamp * 1000)
       );
       log(
         'info',

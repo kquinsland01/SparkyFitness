@@ -122,6 +122,28 @@ describe('processGoogleWeight', () => {
     ).not.toHaveBeenCalled();
   });
 
+  it('passes the original physical time with the local day', async () => {
+    const instant = '2026-05-02T02:15:00Z';
+    await processGoogleWeight(
+      UID,
+      CID,
+      dataPoints({
+        weight: { sampleTime: { physicalTime: instant }, weightGrams: 70000 },
+      }),
+      'America/Los_Angeles'
+    );
+    expect(
+      measurementRepository.upsertCheckInMeasurements
+    ).toHaveBeenCalledWith(
+      UID,
+      CID,
+      '2026-05-01',
+      { weight: 70 },
+      'Google Health',
+      new Date(instant)
+    );
+  });
+
   it('converts grams to kg and upserts', async () => {
     const point = {
       weight: { date: { year: 2026, month: 5, day: 1 }, weightGrams: '70000' },
@@ -134,7 +156,8 @@ describe('processGoogleWeight', () => {
       CID,
       '2026-05-01',
       { weight: 70 },
-      'Google Health'
+      'Google Health',
+      undefined
     );
   });
 });

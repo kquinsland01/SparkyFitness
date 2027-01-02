@@ -359,6 +359,39 @@ describe('processZeppBridgeRecords', () => {
     expect(result).toMatchObject({ workoutsImported: 1, workoutsFailed: 1 });
   });
 
+  it('does not let an invalid or date-only sample displace a measured weight', async () => {
+    const weight = {
+      record_type: 'metric_sample',
+      metric: 'weight',
+      unit: 'kg',
+    };
+    await processZeppBridgeRecords(
+      UID,
+      UID,
+      recordsOf(
+        { ...weight, timestamp: '2026-11-02T06:00:00Z', value: 0 },
+        { ...weight, timestamp: '2026-11-02T07:00:00Z', value: 80 },
+        { ...weight, timestamp: '2026-11-02', value: 82 },
+        {
+          record_type: 'daily_metric',
+          metric: 'weight',
+          date: '2026-11-02',
+          value: 84,
+          unit: 'kg',
+        }
+      ),
+      'UTC'
+    );
+    expect(
+      vi.mocked(measurementService.processHealthData).mock.calls[0]![0]
+    ).toEqual([
+      expect.objectContaining({
+        value: 80,
+        timestamp: '2026-11-02T07:00:00.000Z',
+      }),
+    ]);
+  });
+
   it('writes check-ins, one daily row per day and day-bucketed samples', async () => {
     const result = await processZeppBridgeRecords(
       UID,
@@ -638,7 +671,7 @@ describe('processZeppBridgeRecords with a real ZeppBridge answer', () => {
   ) as { records: unknown[] };
   const KOLKATA = 'Asia/Kolkata';
 
-  it('files weight as one check-in per day of the person, latest reading wins', async () => {
+  it('files weight as one check-in per day of the person, earliest weight wins', async () => {
     await processZeppBridgeRecords(
       UID,
       UID,
@@ -654,10 +687,11 @@ describe('processZeppBridgeRecords with a real ZeppBridge answer', () => {
         value: 74.25,
         date: '2026-11-03',
       }),
-      // 20:37Z and 21:05Z are both the next morning in India; the later wins.
+      // 20:37Z and 21:05Z are both the next morning in India; the earlier wins.
       expect.objectContaining({
         type: 'weight',
-        value: 73.9,
+        value: 74,
+        timestamp: '2026-11-21T20:37:39.000Z',
         date: '2026-11-22',
       }),
     ]);

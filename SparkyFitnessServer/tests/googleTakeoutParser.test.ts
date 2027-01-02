@@ -230,6 +230,33 @@ describe('googleTakeoutParserService', () => {
 
     const weight = res.records.find((r) => r.category === 'measurements');
     expect(weight?.payload.value).toBe(73.1);
+    expect(weight?.payload.timestamp).toBeUndefined();
+  });
+
+  it('keeps the earliest measured weight ahead of a daily average', () => {
+    const date = '2026-12-27';
+    const points = [18, 14].map((hour) => ({
+      startTimeNanos: toNanos(date + 'T' + hour + ':00:00Z'),
+      endTimeNanos: toNanos(date + 'T' + hour + ':00:00Z'),
+      dataTypeName: 'com.google.weight',
+      value: [{ fpVal: 60 + hour }],
+    }));
+    const result = parseGoogleTakeoutFiles(
+      [
+        {
+          path: 'Takeout/Fit/Daily activity metrics/2026-12-27.csv',
+          content: 'Average weight (kg),Step count\n73.1,1200',
+        },
+        {
+          path: 'Takeout/Fit/All data/raw_com.google.weight.json',
+          content: JSON.stringify({ 'Data Points': points }),
+        },
+      ],
+      'UTC'
+    );
+    expect(
+      result.records.find((r) => r.category === 'measurements')?.payload
+    ).toMatchObject({ value: 74, timestamp: date + 'T14:00:00.000Z' });
   });
 
   it('warns when the step column of a daily activity CSV is not recognized', () => {

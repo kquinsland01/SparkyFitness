@@ -1,3 +1,4 @@
+import { measurementTime } from '../../utils/measurementTime.js';
 import measurementRepository from '../../models/measurementRepository.js';
 import exerciseEntryRepository from '../../models/exerciseEntry.js';
 import exerciseRepository from '../../models/exercise.js';
@@ -316,8 +317,18 @@ async function processGoogleWeight(
   for (const point of points) {
     const entryDate = extractDate(point as Record<string, unknown>, tz);
     if (!entryDate) continue;
-    const grams = (point.weight as { weightGrams?: unknown } | undefined)
-      ?.weightGrams;
+    const sample = point.weight as
+      | {
+          weightGrams?: unknown;
+          sampleTime?: { physicalTime?: unknown; physical_time?: unknown };
+        }
+      | undefined;
+    const grams = sample?.weightGrams;
+    const measuredAt = measurementTime(
+      sample?.sampleTime?.physicalTime ??
+        sample?.sampleTime?.physical_time ??
+        point.startTime
+    );
     const weight = parseFloat(grams as string);
     if (isNaN(weight)) continue;
     const weightKg = weight / 1000;
@@ -326,7 +337,8 @@ async function processGoogleWeight(
       createdByUserId,
       entryDate,
       { weight: weightKg },
-      'Google Health'
+      'Google Health',
+      measuredAt
     );
     log(
       'info',
@@ -1375,8 +1387,13 @@ async function processGoogleBodyFat(
   for (const point of points) {
     const entryDate = extractDate(point as Record<string, unknown>, tz);
     if (!entryDate) continue;
-    const pct = (point.bodyFat as { percentage?: unknown } | undefined)
-      ?.percentage;
+    const sample = point.bodyFat as
+      | {
+          percentage?: unknown;
+          sampleTime?: { physicalTime?: unknown; physical_time?: unknown };
+        }
+      | undefined;
+    const pct = sample?.percentage;
     const bodyFatPct = parseFloat(pct as string);
     if (isNaN(bodyFatPct)) continue;
     await measurementRepository.upsertCheckInMeasurements(
@@ -1384,7 +1401,12 @@ async function processGoogleBodyFat(
       createdByUserId,
       entryDate,
       { body_fat_percentage: bodyFatPct },
-      'Google Health'
+      'Google Health',
+      measurementTime(
+        sample?.sampleTime?.physicalTime ??
+          sample?.sampleTime?.physical_time ??
+          point.startTime
+      )
     );
     log(
       'info',
